@@ -225,6 +225,49 @@ export default function BibliotecaAulas() {
     }
   }, [selectedType, selectedModuleId, selectedLessonId]);
 
+  const handleDeleteModule = useCallback(
+    async (moduleId: string) => {
+      if (!moduleId) return;
+      const mod = modules.find((m) => m.id === moduleId);
+      if (!mod) return;
+      const nLessons = (mod.lessons || []).length;
+      let msg: string;
+      if (nLessons > 0) {
+        msg =
+          `ATENÇÃO: O módulo "${mod.title}" tem ${nLessons} aula${nLessons === 1 ? "" : "s"} (e todos os seus PDFs / MP3s vinculados).\n\n` +
+          `Tem certeza que deseja APAGAR este módulo e TODO o seu conteúdo?\n\nEsta ação NÃO pode ser desfeita.`;
+      } else {
+        msg = `Tem certeza que deseja apagar o módulo "${mod.title}"?`;
+      }
+      if (!window.confirm(msg)) return;
+
+      try {
+        await apiFetch(
+          `/modules/${moduleId}`,
+          { method: "DELETE" },
+          { throwOnError: true, prefix: "Erro ao apagar módulo", bearer: true }
+        );
+        if (selectedModuleId === moduleId) {
+          setSelectedType(null);
+          setSelectedModuleId(null);
+          setSelectedLessonId(null);
+        }
+        setExpandedModules((prev) => {
+          const n = { ...prev };
+          delete n[moduleId];
+          return n;
+        });
+        if (activeInstrument?.id) loadInstrumentTree(activeInstrument.id);
+        else refreshInstruments(true);
+      } catch (e) {
+        console.error("[handleDeleteModule] Erro:", e);
+        apiAlert("Erro ao apagar módulo", e);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [modules, selectedModuleId, activeInstrument?.id]
+  );
+
   return (
     <div
       className="flex-1 min-h-0 flex flex-col bg-[#050505] w-full overflow-visible"
@@ -420,11 +463,25 @@ export default function BibliotecaAulas() {
                           )}
                         </div>
                       </div>
-                      <AddLessonButton
-                        moduleId={mod.id}
-                        instrumentId={activeInstrument?.id || null}
-                        onCreated={() => loadInstrumentTree(activeInstrument!.id)}
-                      />
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          title="Apagar este módulo"
+                          aria-label="Apagar este módulo"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteModule(mod.id);
+                          }}
+                          className="w-9 h-9 md:w-7 md:h-7 inline-flex items-center justify-center rounded-md hover:bg-[#ef4444]/10 text-zinc-400 hover:text-[#ef4444] shrink-0 transition"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                        <AddLessonButton
+                          moduleId={mod.id}
+                          instrumentId={activeInstrument?.id || null}
+                          onCreated={() => loadInstrumentTree(activeInstrument!.id)}
+                        />
+                      </div>
                     </div>
 
                     {isOpen && lessons.length > 0 && (
@@ -502,6 +559,7 @@ export default function BibliotecaAulas() {
                 instrumentName={activeInstrument?.name || ""}
                 moduleRow={modules.find((m) => m.id === selectedModuleId) || null}
                 onSaved={() => loadInstrumentTree(activeInstrument!.id)}
+                onDelete={handleDeleteModule}
               />
             )}
             {selectedType === "lesson" && selectedLessonId && (
@@ -600,7 +658,7 @@ function AddModuleButton({ instrumentId, onCreated }: { instrumentId: string | n
             description: "",
           },
         },
-        { throwOnError: false, prefix: "Erro ao criar módulo" }
+        { throwOnError: true, prefix: "Erro ao criar módulo", jsonBody: true, bearer: true }
       );
       if (res && res.ok) {
         setTitle("");
@@ -608,6 +666,7 @@ function AddModuleButton({ instrumentId, onCreated }: { instrumentId: string | n
         onCreated();
       }
     } catch (e) {
+      console.error("[AddModuleButton] Erro ao criar módulo:", e);
       apiAlert("Erro ao criar módulo", e);
     } finally {
       setSaving(false);
@@ -769,11 +828,13 @@ function ModuleEditor({
   instrumentName,
   moduleRow,
   onSaved,
+  onDelete,
 }: {
   instrumentId: string | null;
   instrumentName: string;
   moduleRow: ModuleRow | null;
   onSaved: () => void;
+  onDelete?: (moduleId: string) => void;
 }) {
   const [title, setTitle] = useState(moduleRow?.title || "");
   const [description, setDescription] = useState(moduleRow?.description || "");
@@ -781,6 +842,7 @@ function ModuleEditor({
   const [objectives, setObjectives] = useState(moduleRow?.objectives || "");
   const [estimatedHours, setEstimatedHours] = useState<string>(String(moduleRow?.estimated_hours ?? ""));
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     if (!moduleRow) return;
@@ -820,6 +882,16 @@ function ModuleEditor({
     }
   }
 
+  async function deleteModule() {
+    if (!moduleRow || !onDelete) return;
+    setDeleting(true);
+    try {
+      await onDelete(moduleRow.id);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   if (!moduleRow) {
     return <div className="p-8 text-zinc-500 text-sm">Nenhum módulo selecionado.</div>;
   }
@@ -843,13 +915,25 @@ function ModuleEditor({
             {nLessons} aula{nLessons === 1 ? "" : "s"} · Posição #{moduleRow.order ?? "?"} na trilha
           </p>
         </div>
-        <button
-          onClick={save}
-          disabled={saving || !title.trim()}
-          className="md:mt-1 inline-flex items-center gap-2 px-4 py-3 md:py-2.5 rounded-xl bg-gradient-to-r from-[#22c55e] to-[#16a34a] text-white text-sm font-bold shadow-lg shadow-green-500/10 disabled:opacity-60 active:scale-[0.98] transition whitespace-nowrap min-h-[44px]"
-        >
-          <Save className="w-4 h-4" /> {saving ? "Salvando…" : "Salvar módulo"}
-        </button>
+        <div className="md:mt-1 flex items-center gap-2 flex-wrap">
+          {onDelete && (
+            <button
+              onClick={deleteModule}
+              disabled={deleting}
+              className="inline-flex items-center gap-2 px-3.5 py-3 md:py-2.5 rounded-xl bg-[#ef4444]/10 border border-[#ef4444]/20 text-[#ef4444] hover:bg-[#ef4444]/15 text-xs md:text-sm font-bold disabled:opacity-50 active:scale-[0.98] transition whitespace-nowrap min-h-[44px]"
+              title="Apagar este módulo"
+            >
+              <Trash2 className="w-4 h-4" /> {deleting ? "Apagando…" : "Apagar módulo"}
+            </button>
+          )}
+          <button
+            onClick={save}
+            disabled={saving || !title.trim()}
+            className="inline-flex items-center gap-2 px-4 py-3 md:py-2.5 rounded-xl bg-gradient-to-r from-[#22c55e] to-[#16a34a] text-white text-sm font-bold shadow-lg shadow-green-500/10 disabled:opacity-60 active:scale-[0.98] transition whitespace-nowrap min-h-[44px]"
+          >
+            <Save className="w-4 h-4" /> {saving ? "Salvando…" : "Salvar módulo"}
+          </button>
+        </div>
       </header>
 
       <div className="grid grid-cols-1 gap-5">

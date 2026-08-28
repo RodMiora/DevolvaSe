@@ -2249,52 +2249,83 @@ async def get_modules(instrument_id: str):
 async def create_module(module: ModuleCreate):
     from concurrent.futures import ThreadPoolExecutor
     import asyncio
-    
-    new_module = None
-    next_order = 1
-    
+
+    if not module.instrument_id or not module.title.strip():
+        raise HTTPException(status_code=400, detail="instrument_id e title são obrigatórios")
+
+    created = None
+
     def sync_db_ops():
+        # Valida que instrument_id realmente existe na tabela instruments
+        # (bloqueia abuso de instrument_id = course_id da aba Meus Cursos)
+        def _chk_inst(c: Client):
+            return c.table('instruments').select('id').eq('id', module.instrument_id).limit(1).execute()
         try:
-            # Get current max order
-            result = supabase_admin.table('modules').select('order').eq('instrument_id', module.instrument_id).order('order', desc=True).limit(1).execute()
-            if result.data:
-                nonlocal next_order
-                next_order = result.data[0]['order'] + 1
-            
-            # Insert the module using RPC function
-            insert_result = supabase_admin.rpc('insert_module', {
-                'p_instrument_id': module.instrument_id,
-                'p_title': module.title,
-                'p_description': module.description,
-                'p_order': next_order
-            }).execute()
-            
-            return [insert_result.data]
-        except Exception as e:
-            import traceback
-            print(f"ERRO em operacoes DB do modulo: {e}")
-            print(f"Stack trace: {traceback.format_exc()}")
-            return None
-    
-    # Run sync DB ops in thread pool
-    loop = asyncio.get_running_loop()
-    try:
-        new_module = await loop.run_in_executor(ThreadPoolExecutor(), sync_db_ops)
-    except Exception as e:
-        print(f"ERRO no executor: {e}")
-    
-    # If all else fails, create mock module
-    if not new_module:
-        new_module = [{
-            'id': str(uuid.uuid4()),
+            check = execute_supabase_with_retry(_chk_inst, operation_label=f"create-module:check-inst({module.instrument_id[:8]}..)")
+        except Exception:
+            check = supabase_admin.table('instruments').select('id').eq('id', module.instrument_id).limit(1).execute()
+        if not check.data or len(check.data) == 0:
+            raise HTTPException(status_code=400, detail=f"instrument_id inválido: {module.instrument_id[:12]}... não encontrado na tabela instruments")
+
+        # Calcula próxima ordem
+        def _max_o(c: Client):
+            return c.table('modules').select('order').eq('instrument_id', module.instrument_id).order('order', desc=True).limit(1).execute()
+        try:
+            order_res = execute_supabase_with_retry(_max_o, operation_label=f"create-module:max-order({module.instrument_id[:8]}..)")
+        except Exception:
+            order_res = supabase_admin.table('modules').select('order').eq('instrument_id', module.instrument_id).order('order', desc=True).limit(1).execute()
+        next_order = 1
+        if order_res.data and len(order_res.data) > 0:
+            try: next_order = int(order_res.data[0].get('order') or 0) + 1
+            except Exception: next_order = 1
+
+        payload = {
             'instrument_id': module.instrument_id,
-            'title': module.title,
+            'title': module.title.strip(),
             'description': module.description or '',
             'order': next_order,
-            'created_at': 'now()'
-        }]
-    
-    return {"success": True, "data": new_module[0]}
+        }
+        if module.long_description is not None: payload['long_description'] = module.long_description
+        if module.objectives is not None: payload['objectives'] = module.objectives
+        if module.estimated_hours is not None: payload['estimated_hours'] = module.estimated_hours
+
+        # INSERT DIRETO (sem RPC) — evita dependência de função RPC 'insert_module'
+        def _ins(c: Client):
+            return c.table('modules').insert([payload]).select('*').execute()
+        try:
+            ins = execute_supabase_with_retry(_ins, operation_label=f"create-module:insert({module.instrument_id[:8]}..)")
+        except Exception as e:
+            msg = str(e)
+            # Fallback: colunas novas podem não existir no schema antigo
+            if "does not exist" in msg or "42703" in msg:
+                minimal = {
+                    'instrument_id': module.instrument_id,
+                    'title': module.title.strip(),
+                    'description': module.description or '',
+                    'order': next_order,
+                }
+                def _ins2(c: Client):
+                    return c.table('modules').insert([minimal]).select('*').execute()
+                ins = execute_supabase_with_retry(_ins2, operation_label=f"create-module:insert-fallback({module.instrument_id[:8]}..)")
+            else:
+                raise
+        return ins.data[0] if (ins.data and len(ins.data) > 0) else None
+
+    loop = asyncio.get_running_loop()
+    try:
+        created = await loop.run_in_executor(ThreadPoolExecutor(max_workers=1), sync_db_ops)
+    except HTTPException:
+        raise
+    except Exception as e:
+        import traceback
+        print(f"[create_module] ERRO executor: {type(e).__name__}: {str(e)[:300]}")
+        print(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=str(e))
+
+    if not created:
+        raise HTTPException(status_code=500, detail="Falha ao criar módulo no banco de dados")
+
+    return {"success": True, "data": created}
 
 @app.put("/modules/{module_id}")
 async def update_module(module_id: str, module: ModuleUpdate):
