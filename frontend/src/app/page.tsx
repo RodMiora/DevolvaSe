@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { supabase } from "@/lib/supabase";
 import MobileLayout from "@/components/MobileLayout";
 import ChatScreen from "@/components/ChatScreen";
@@ -17,6 +17,8 @@ export default function Home() {
   const [loadingTeacherId, setLoadingTeacherId] = useState(false);
   const [theme, setTheme] = useState("dark"); // Initialize with default
   const [themeLoaded, setThemeLoaded] = useState(false); // To track when we get theme from localStorage
+
+  const currentUserIdRef = useRef<string | null>(null);
 
   // Computed loading state: true if any of the loading states are true
   const loading = loadingProfile || loadingTeacherId;
@@ -104,25 +106,40 @@ export default function Home() {
       }
       
       setProfile(data);
+      currentUserIdRef.current = userId;
       setLoadingProfile(false);
+    };
+
+    const doFullLoad = (sess: any) => {
+      if (sess) {
+        fetchProfile(sess.user.id);
+        fetchTeacherId();
+      }
     };
 
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
-      if (session) {
-        fetchProfile(session.user.id);
-        fetchTeacherId(); // Fetch teacherId only after we have a session
-      }
+      doFullLoad(session);
     });
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      console.log(`🔐 Auth event: ${event}`);
       setSession(session);
+
       if (session) {
-        fetchProfile(session.user.id);
-        fetchTeacherId(); // Fetch teacherId when auth state changes to authenticated
+        const incomingId = session.user.id;
+        const sameUser = currentUserIdRef.current && currentUserIdRef.current === incomingId;
+
+        if (sameUser) {
+          console.log(`✅ Mesmo usuário (${incomingId}), pulando fetch de perfil/teacherId para evitar remount.`);
+          return;
+        }
+
+        doFullLoad(session);
       } else {
+        currentUserIdRef.current = null;
         setProfile(null);
         setTeacherId(null);
       }

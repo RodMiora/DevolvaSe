@@ -110,6 +110,87 @@ export const saveSpDraft = (studentId: string, d: StudentProfileDraft | null): v
 export const clearSpDraft = (studentId: string): void => saveSpDraft(studentId, null);
 
 // ============================================================
+// TeacherDashboard - modais abertos + dados de formulário não salvos
+// (sessionStorage: sobrevive a remounts do React dentro da mesma aba,
+// mas é apagado ao fechar o navegador — comportamento intencional)
+// ============================================================
+export type TeacherModalState = {
+  // === flags de modais abertos ===
+  showAddModal?: boolean;
+  showEditStudentModal?: boolean;
+  showAddCourseModal?: boolean;
+  showEditCourseModal?: boolean;
+  showUploadModal?: boolean;
+  showAddModuleModal?: boolean;
+  showEditLessonModal?: boolean;
+  showStudentExerciseModal?: boolean;
+  showChangePassword?: boolean;
+
+  // === payloads (apenas IDs / JSONs serializáveis, sem refs de objetos completos) ===
+  editingStudentId?: string | null;
+  editingCourseId?: string | null;
+  editingLessonId?: string | null;
+  selectedLessonForExerciseId?: string | null;
+  selectedCourseForModule?: string | null;
+
+  // === formulário: Novo Aluno ===
+  fullName?: string;
+  username?: string;
+  password?: string;
+  selectedInstruments?: string[];
+  phone?: string;
+  showPassword?: boolean;
+
+  // === formulário: Editar Aluno ===
+  editStudentName?: string;
+  editSelectedInstruments?: string[];
+  editStudentPhone?: string;
+
+  // === formulário: Novo / Editar Curso ===
+  courseName?: string;
+
+  // === formulário: Upload de Vídeo ===
+  videoTitle?: string;
+  videoDescription?: string;
+  selectedModule?: string;
+  uploadProgress?: number;
+
+  // === formulário: Novo Módulo ===
+  moduleTitle?: string;
+  moduleDescription?: string;
+
+  // === formulário: Editar Aula ===
+  editLessonTitle?: string;
+  editLessonDescription?: string;
+
+  // === formulário: Feedback / Exercício do Aluno ===
+  studentExerciseFeedback?: string;
+
+  // === formulário: Configurações (perfil / senha) ===
+  teacherName?: string;
+  teacherInstruments?: string;
+  currentPassword?: string;
+  newPassword?: string;
+  confirmPassword?: string;
+};
+
+export const loadTeacherModals = (userId: string | null | undefined): TeacherModalState =>
+  safeParse<TeacherModalState>(
+    typeof window !== 'undefined' ? sessionStorage.getItem(keyFor(userId, "teacher_modals")) : null,
+    {} as TeacherModalState
+  );
+
+export const saveTeacherModals = (userId: string | null | undefined, s: TeacherModalState): void => {
+  if (typeof window === 'undefined') return;
+  try { sessionStorage.setItem(keyFor(userId, "teacher_modals"), JSON.stringify(s)); } catch {}
+};
+
+export const clearTeacherModals = (userId: string | null | undefined): void => {
+  if (typeof window === 'undefined') return;
+  try { sessionStorage.removeItem(keyFor(userId, "teacher_modals")); } catch {}
+};
+
+// ============================================================
 // beforeUnload / pagehide helpers
 // ============================================================
 export const hasUnsavedDraft = (teacherId?: string | null, studentIds: string[] = []): boolean => {

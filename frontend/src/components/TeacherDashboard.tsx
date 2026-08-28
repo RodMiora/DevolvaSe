@@ -52,6 +52,10 @@ import {
   saveTeacherNav,
   clearTeacherNav,
   type TeacherNavState,
+  loadTeacherModals,
+  saveTeacherModals,
+  clearTeacherModals,
+  type TeacherModalState,
 } from "@/lib/persistNav";
 import {
   resolveLessonStatus,
@@ -672,6 +676,159 @@ export default function TeacherDashboard() {
     activeTab, viewMode,
     selectedStudent?.id, selectedCourse?.id,
     selectedStudentInstrument, studentLessonsSubTab, isMobileDetailsView
+  ]);
+
+  // ============================================================
+  // PERSISTÊNCIA DE MODAIS E FORMULÁRIOS (contra remount)
+  // - Carrega do sessionStorage após navegação e listas prontas.
+  // - Salva sempre que qualquer estado modal/form muda.
+  // - Limpa no logout (junto com nav).
+  // ============================================================
+  const modalRestoredRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (modalRestoredRef.current) return;
+    if (!navRestoredRef.current) return;
+    if (!navUserId) return;
+    if (students.length === 0) return;
+    if (courses.length === 0) return;
+    try {
+      const saved = loadTeacherModals(navUserId);
+      if (saved && typeof saved === 'object' && Object.keys(saved).length > 0) {
+        if (saved.showAddModal) setShowAddModal(saved.showAddModal);
+        if (saved.showEditStudentModal) setShowEditStudentModal(saved.showEditStudentModal);
+        if (saved.showAddCourseModal) setShowAddCourseModal(saved.showAddCourseModal);
+        if (saved.showEditCourseModal) setShowEditCourseModal(saved.showEditCourseModal);
+        if (saved.showUploadModal) setShowUploadModal(saved.showUploadModal);
+        if (saved.showAddModuleModal) setShowAddModuleModal(saved.showAddModuleModal);
+        if (saved.showEditLessonModal) setShowEditLessonModal(saved.showEditLessonModal);
+        if (saved.showStudentExerciseModal) setShowStudentExerciseModal(saved.showStudentExerciseModal);
+        if (typeof saved.showChangePassword === 'boolean') setShowChangePassword(saved.showChangePassword);
+
+        if (saved.editingStudentId && students.length > 0) {
+          const s = students.find(x => x.id === saved.editingStudentId) || null;
+          if (s) setEditingStudent(s);
+        }
+        if (saved.editingCourseId && courses.length > 0) {
+          const c = courses.find(x => x.id === saved.editingCourseId) || null;
+          if (c) setEditingCourse(c);
+        }
+        if (saved.editingLessonId) {
+          const l = [...modules.flatMap(m => m.lessons || [])].find((x: any) => x.id === saved.editingLessonId) || null;
+          if (l) setEditingLesson(l as any);
+        }
+        if (saved.selectedLessonForExerciseId) {
+          const l = [...modules.flatMap(m => m.lessons || [])].find((x: any) => x.id === saved.selectedLessonForExerciseId) || null;
+          if (l) setSelectedLessonForExercise(l as any);
+        }
+        if (saved.selectedCourseForModule) setSelectedCourseForModule(saved.selectedCourseForModule);
+
+        if (typeof saved.fullName === 'string') setFullName(saved.fullName);
+        if (typeof saved.username === 'string') setUsername(saved.username);
+        if (typeof saved.password === 'string') setPassword(saved.password);
+        if (Array.isArray(saved.selectedInstruments)) setSelectedInstruments(saved.selectedInstruments);
+        if (typeof saved.phone === 'string') setPhone(saved.phone);
+        if (typeof saved.showPassword === 'boolean') setShowPassword(saved.showPassword);
+
+        if (typeof saved.editStudentName === 'string') setEditStudentName(saved.editStudentName);
+        if (Array.isArray(saved.editSelectedInstruments)) setEditSelectedInstruments(saved.editSelectedInstruments);
+        if (typeof saved.editStudentPhone === 'string') setEditStudentPhone(saved.editStudentPhone);
+
+        if (typeof saved.courseName === 'string') setCourseName(saved.courseName);
+
+        if (typeof saved.videoTitle === 'string') setVideoTitle(saved.videoTitle);
+        if (typeof saved.videoDescription === 'string') setVideoDescription(saved.videoDescription);
+        if (typeof saved.selectedModule === 'string') setSelectedModule(saved.selectedModule);
+        if (typeof saved.uploadProgress === 'number') setUploadProgress(saved.uploadProgress);
+
+        if (typeof saved.moduleTitle === 'string') setModuleTitle(saved.moduleTitle);
+        if (typeof saved.moduleDescription === 'string') setModuleDescription(saved.moduleDescription);
+
+        if (typeof saved.editLessonTitle === 'string') setEditLessonTitle(saved.editLessonTitle);
+        if (typeof saved.editLessonDescription === 'string') setEditLessonDescription(saved.editLessonDescription);
+
+        if (typeof saved.studentExerciseFeedback === 'string') setStudentExerciseFeedback(saved.studentExerciseFeedback);
+
+        if (typeof saved.teacherName === 'string') setTeacherName(saved.teacherName);
+        if (typeof saved.teacherInstruments === 'string') setTeacherInstruments(saved.teacherInstruments);
+        if (typeof saved.currentPassword === 'string') setCurrentPassword(saved.currentPassword);
+        if (typeof saved.newPassword === 'string') setNewPassword(saved.newPassword);
+        if (typeof saved.confirmPassword === 'string') setConfirmPassword(saved.confirmPassword);
+      }
+    } catch (e) {
+      console.warn("[persist] erro ao restaurar modais/formulários:", e);
+    } finally {
+      modalRestoredRef.current = true;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [navUserId, navRestoredRef.current, students.length, courses.length, modules.length]);
+
+  useEffect(() => {
+    if (!modalRestoredRef.current || !navUserId) return;
+    const next: TeacherModalState = {
+      showAddModal,
+      showEditStudentModal,
+      showAddCourseModal,
+      showEditCourseModal,
+      showUploadModal,
+      showAddModuleModal,
+      showEditLessonModal,
+      showStudentExerciseModal,
+      showChangePassword,
+
+      editingStudentId: editingStudent?.id || null,
+      editingCourseId: editingCourse?.id || null,
+      editingLessonId: editingLesson?.id || null,
+      selectedLessonForExerciseId: selectedLessonForExercise?.id || null,
+      selectedCourseForModule: typeof selectedCourseForModule !== 'undefined' ? selectedCourseForModule : null,
+
+      fullName,
+      username,
+      password,
+      selectedInstruments,
+      phone,
+      showPassword,
+
+      editStudentName,
+      editSelectedInstruments,
+      editStudentPhone,
+
+      courseName,
+
+      videoTitle,
+      videoDescription,
+      selectedModule,
+      uploadProgress,
+
+      moduleTitle,
+      moduleDescription,
+
+      editLessonTitle,
+      editLessonDescription,
+
+      studentExerciseFeedback,
+
+      teacherName,
+      teacherInstruments,
+      currentPassword,
+      newPassword,
+      confirmPassword,
+    };
+    saveTeacherModals(navUserId, next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    navUserId, modalRestoredRef.current,
+    showAddModal, showEditStudentModal, showAddCourseModal, showEditCourseModal,
+    showUploadModal, showAddModuleModal, showEditLessonModal, showStudentExerciseModal, showChangePassword,
+    editingStudent?.id, editingCourse?.id, editingLesson?.id, selectedLessonForExercise?.id, selectedCourseForModule,
+    fullName, username, password, selectedInstruments, phone, showPassword,
+    editStudentName, editSelectedInstruments, editStudentPhone,
+    courseName,
+    videoTitle, videoDescription, selectedModule, uploadProgress,
+    moduleTitle, moduleDescription,
+    editLessonTitle, editLessonDescription,
+    studentExerciseFeedback,
+    teacherName, teacherInstruments, currentPassword, newPassword, confirmPassword,
   ]);
 
   useEffect(() => {
@@ -1611,6 +1768,9 @@ export default function TeacherDashboard() {
 
       setShowEditStudentModal(false);
       setEditingStudent(null);
+      setEditStudentName("");
+      setEditSelectedInstruments([]);
+      setEditStudentPhone("");
       fetchStudents();
     } catch (err) {
       console.error('Erro ao editar aluno:', err);
@@ -1620,6 +1780,7 @@ export default function TeacherDashboard() {
 
   const handleLogout = async () => {
     try { clearTeacherNav(navUserId || teacherId); } catch {}
+    try { clearTeacherModals(navUserId || teacherId); } catch {}
     await supabase.auth.signOut();
   };
 
@@ -1856,6 +2017,8 @@ export default function TeacherDashboard() {
       console.log('Aula atualizada com sucesso');
       setShowEditLessonModal(false);
       setEditingLesson(null);
+      setEditLessonTitle("");
+      setEditLessonDescription("");
       if (selectedCourse) {
         await fetchCourseModules(selectedCourse.id);
         fetchCourseVideos(selectedCourse.id);
