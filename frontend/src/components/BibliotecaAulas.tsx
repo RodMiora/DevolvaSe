@@ -366,278 +366,221 @@ export default function BibliotecaAulas() {
       ) : (
         <div
           className={cn(
-            // Flex column, ocupa TODO o espaço restante abaixo do header (inclui CARDS INSTRUMENTOS + CORPO SPLIT)
-            "flex flex-col flex-1 min-h-0 w-full border-t border-white/5"
+            "w-full border-t border-white/5",
+            // Desktop: 2 colunas lado a lado
+            "lg:grid lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.55fr)] lg:gap-0 lg:items-start"
           )}
         >
-          {/* ====== SELETOR 6 INSTRUMENTOS (sempre no topo, fora dos scrolls) ====== */}
-          <div className="grid grid-cols-3 md:grid-cols-6 gap-2 md:gap-3 px-4 md:px-6 pt-3 md:pt-4 pb-3 md:pb-3 border-b border-white/5 bg-[#060606] shrink-0">
-            {(loadingInst ? INSTRUMENTOS_FIXOS.map((f) => ({ ...f, id: "load", modules_count: 0, lessons_count: 0 } as InstrumentRow)) : instruments.length ? instruments : INSTRUMENTOS_FIXOS.map((f) => ({ name: f.name, emoji: f.emoji, id: "", missing: true, modules_count: 0, lessons_count: 0 }))).map((inst) => {
-              const isActive = selectedInstId === inst.id;
-              const missing = !!inst.missing || !inst.id;
-              return (
-                <button
-                  key={inst.name + (inst.id || "")}
-                  disabled={missing && !bootstrapping}
-                  onClick={() => {
-                    if (missing) runBootstrap();
-                    else setSelectedInstId(inst.id);
-                  }}
-                  className={cn(
-                    "group relative transition-all text-left rounded-xl md:rounded-2xl border",
-                    "p-1.5 md:p-4",
-                    isActive
-                      ? "border-[#22c55e]/50 bg-gradient-to-br from-[#22c55e]/15 via-[#f97316]/10 to-transparent shadow-[0_0_30px_rgba(34,197,94,0.13)]"
-                      : missing
-                        ? "border-dashed border-zinc-700 bg-zinc-900/40 hover:border-zinc-500 hover:bg-zinc-800/60"
-                        : "border-white/5 bg-[#0d0d0d] hover:border-white/10 hover:bg-zinc-900/80"
-                  )}
-                >
-                  <div className="flex items-start justify-between gap-1 md:gap-2">
-                    <div className="text-lg md:text-3xl leading-none">{inst.emoji || "🎵"}</div>
-                    {missing && (
-                      <div className="px-1.5 py-0.5 rounded-md bg-yellow-500/10 border border-yellow-500/20 text-[9px] font-bold uppercase text-yellow-400 tracking-wide">
-                        Não criado
-                      </div>
-                    )}
-                    {!missing && isActive && (
-                      <CircleDot className="w-3.5 h-3.5 text-[#22c55e]" />
-                    )}
-                  </div>
-                  <div className="mt-0.5 md:mt-2">
-                    <div className="text-[12px] md:text-[15px] font-bold text-white truncate leading-tight">{inst.name}</div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-1 gap-y-0.5 md:gap-2 text-[8.5px] md:text-[11px] text-zinc-500 leading-tight">
-                      <BookA className="w-3 h-3 opacity-70" />
-                      <span>{inst.modules_count || 0} módulos</span>
-                      <span className="opacity-50">·</span>
-                      <span>{inst.lessons_count || 0} aulas</span>
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* ====== SPLIT: ÁRVORE (esq) + EDITOR (dir). Ambos scroll independentes ====== */}
-          <div
+          {/* ====== COLUNA ESQUERDA: ÁRVORE MÓDULOS / AULAS ====== */}
+          <aside
             className={cn(
-              "flex-1 min-h-0 w-full grid gap-0",
-              // MOBILE: empilhado (1 coluna) com cada coluna com altura mínima 50vh
-              "grid-cols-1 grid-rows-[auto_auto]",
-              // DESKTOP: 2 colunas lado a lado, uma linha (altura igual ao espaço disponível)
-              "lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.55fr)] lg:grid-rows-1"
+              "border-r border-white/5 bg-[#0a0a0a] flex flex-col w-full",
+              // Mobile: altura natural, scrolla com a página
+              "h-auto",
+              // Desktop: STICKY no topo + scroll interno independente
+              "lg:sticky lg:top-0 lg:max-h-[100dvh] lg:overflow-hidden"
             )}
-            style={{ minHeight: 0 }}
           >
-            {/* ====== COLUNA ESQUERDA: ÁRVORE MÓDULOS / AULAS ====== */}
-            <aside
-              className={cn(
-                "border-r border-white/5 bg-[#0a0a0a] min-h-0 flex flex-col w-full",
-                // MOBILE: altura fixa 55vh (scrola) / DESKTOP: 100% do espaço (scrola)
-                "h-[55vh] lg:h-full",
-                "overflow-hidden"
-              )}
-            >
-              {/* Header STICKY no topo do aside: botao + Modulo NUNCA desaparece */}
-              <div className="px-4 py-3 border-b border-white/5 flex items-center justify-between gap-2 bg-[#0d0d0d]/70 backdrop-blur-sm sticky top-0 z-10 shrink-0">
-                <div>
-                  <div className="text-xs font-bold uppercase tracking-wider text-zinc-400">Trilha</div>
-                  <div className="text-sm font-semibold text-white truncate">
-                    {activeInstrument ? `${activeInstrument.emoji} ${activeInstrument.name}` : "—"}
-                  </div>
+            {/* Header: Trilha (nome do instrumento + botão "+ Módulo") */}
+            <div className="px-4 py-3 border-b border-white/5 flex items-center justify-between gap-2 bg-[#0d0d0d]/70 backdrop-blur-sm shrink-0">
+              <div>
+                <div className="text-xs font-bold uppercase tracking-wider text-zinc-400">Trilha</div>
+                <div className="text-sm font-semibold text-white truncate">
+                  {activeInstrument ? `${activeInstrument.emoji} ${activeInstrument.name}` : "—"}
                 </div>
-                <AddModuleButton
-                  instrumentId={activeInstrument?.id || null}
-                  onCreated={() => loadInstrumentTree(activeInstrument!.id)}
-                />
               </div>
+              <AddModuleButton
+                instrumentId={activeInstrument?.id || null}
+                onCreated={() => loadInstrumentTree(activeInstrument!.id)}
+              />
+            </div>
 
-              <div
-                className="flex-1 w-full overflow-y-auto p-3 pb-6 lg:pb-3"
-                style={{ WebkitOverflowScrolling: 'touch' as any }}
-              >
-                {loadingTree && (
-                  <div className="flex items-center gap-2 px-2 py-3 text-xs text-zinc-500">
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Carregando trilha…
-                  </div>
-                )}
-                {!loadingTree && modules.length === 0 && (
-                  <div className="mt-3 text-center px-3 py-8 rounded-xl border border-dashed border-white/10 bg-[#0d0d0d]/50 w-full max-w-[320px] mx-auto overflow-hidden">
-                    <div className="text-3xl mb-2">📁</div>
-                    <div className="text-[15px] md:text-sm font-semibold text-white">Sem módulos ainda</div>
-                    <p className="mt-2 text-[12px] md:text-[12px] text-zinc-400 leading-relaxed w-full break-words">
-                      Toque no botão{" "}
-                      <span className="text-[#22c55e] font-bold inline-flex items-center gap-1 whitespace-nowrap">
-                        <PlusCircle className="w-3.5 h-3.5 shrink-0" /> Módulo
-                      </span>{" "}
-                      ali em cima 👆 para criar a trilha de <span className="text-white font-semibold whitespace-nowrap">{activeInstrument?.name || ""}</span>.
-                    </p>
-                  </div>
-                )}
-                {modules.map((mod, idxMod) => {
-                  const isOpen = !!expandedModules[mod.id];
-                  const lessons = mod.lessons || [];
-                  const isModuleSelected = selectedType === "module" && selectedModuleId === mod.id;
-                  return (
-                    <div
-                      key={mod.id}
-                      className={cn(
-                        "rounded-xl border transition",
-                        isModuleSelected ? "border-[#22c55e]/40 bg-[#22c55e]/[0.035]" : "border-white/5 bg-[#0d0d0d]"
-                      )}
-                    >
-                      <div
-                        onClick={() => selectModule(mod.id)}
-                        className="w-full text-left flex items-center gap-2 px-3 py-2.5 hover:bg-white/5 rounded-t-xl transition cursor-pointer"
-                      >
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleModule(mod.id);
-                          }}
-                          className="w-10 h-10 md:w-6 md:h-6 inline-flex items-center justify-center rounded-md hover:bg-white/10 text-zinc-400 hover:text-white shrink-0"
-                        >
-                          {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-                        </button>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="w-5 inline-flex items-center justify-center rounded-md bg-zinc-800 text-[10px] font-bold text-zinc-300 py-0.5">
-                              {String(idxMod + 1).padStart(2, "0")}
-                            </span>
-                            <span className="text-sm font-semibold text-white truncate">{mod.title}</span>
-                            {mod.difficulty && <DifficultyBadge d={mod.difficulty} />}
-                          </div>
-                          <div className="mt-0.5 pl-7 text-[10.5px] text-zinc-500 flex items-center gap-2">
-                            <span>{lessons.length} aula{lessons.length === 1 ? "" : "s"}</span>
-                            {typeof mod.estimated_hours === "number" && (
-                              <>
-                                <span className="opacity-50">·</span>
-                                <span>{mod.estimated_hours}h estimado</span>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            title="Apagar este módulo"
-                            aria-label="Apagar este módulo"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteModule(mod.id);
-                            }}
-                            className="w-9 h-9 md:w-7 md:h-7 inline-flex items-center justify-center rounded-md hover:bg-[#ef4444]/10 text-zinc-400 hover:text-[#ef4444] shrink-0 transition"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                          <AddLessonButton
-                            moduleId={mod.id}
-                            instrumentId={activeInstrument?.id || null}
-                            onCreated={() => loadInstrumentTree(activeInstrument!.id)}
-                          />
-                        </div>
-                      </div>
-
-                      {isOpen && lessons.length > 0 && (
-                        <ul className="pb-2 px-3 pt-1 space-y-1 border-t border-white/5 mt-1">
-                          {lessons.map((l, idxLess) => {
-                            const isSel = selectedType === "lesson" && selectedLessonId === l.id;
-                            return (
-                              <li key={l.id}>
-                                <button
-                                  onClick={() => selectLesson(l.id, mod.id)}
-                                  className={cn(
-                                    "w-full text-left group rounded-lg pl-9 pr-2 py-2 transition flex items-center gap-2",
-                                    isSel
-                                      ? "bg-gradient-to-r from-[#f97316]/15 to-transparent border border-[#f97316]/20"
-                                      : "hover:bg-white/[0.04]"
-                                  )}
-                                >
-                                  <span className={cn(
-                                    "w-[18px] shrink-0 inline-flex items-center justify-center text-[10px] font-bold rounded-sm",
-                                    isSel ? "bg-[#f97316] text-white" : "bg-zinc-800 text-zinc-400"
-                                  )}>
-                                    {String(idxLess + 1).padStart(2, "0")}
-                                  </span>
-                                  <div className="flex-1 min-w-0">
-                                    <div className={cn("text-[13px] font-medium truncate", isSel ? "text-white" : "text-zinc-200")}>
-                                      {l.title}
-                                    </div>
-                                    <div className="mt-0.5 flex items-center gap-2 text-[10px] text-zinc-500">
-                                      <DifficultyBadge d={l.difficulty} />
-                                      {l.sheet_pdf_url && (
-                                        <span className="inline-flex items-center gap-1 text-blue-400/90">
-                                          <FileText className="w-2.5 h-2.5" /> PDF
-                                        </span>
-                                      )}
-                                      {l.backing_track_url && (
-                                        <span className="inline-flex items-center gap-1 text-purple-400/90">
-                                          <Music className="w-2.5 h-2.5" /> Áudio
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-                                </button>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      )}
-                      {isOpen && lessons.length === 0 && (
-                        <div className="text-[11px] text-zinc-600 px-4 py-3 border-t border-white/5 mt-1 italic">
-                          Nenhuma aula neste módulo. Clique no + acima para adicionar.
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </aside>
-
-            {/* ====== COLUNA DIREITA: DETALHE (scroll independente) ====== */}
-            <section
-              ref={editorColRef as any}
+            <div
               className={cn(
-                "bg-[#050505] w-full min-h-0 flex flex-col",
-                // MOBILE: altura >= 70vh (mas sempre scrola)
-                // DESKTOP: 100% do espaço
-                "h-auto min-h-[70vh] lg:h-full",
-                "overflow-y-auto"
+                "w-full p-3 pb-16 lg:pb-6",
+                // Desktop: apenas a LISTA tem scroll interno
+                "lg:overflow-y-auto lg:min-h-0 lg:flex-1"
               )}
               style={{ WebkitOverflowScrolling: 'touch' as any }}
             >
-              <div className="px-3 py-3 md:px-6 md:py-5 lg:pb-6 pb-28 lg:pb-10 w-full max-w-5xl mx-auto">
-                {selectedType === "module" && selectedModuleId && (
-                  <ModuleEditor
-                    key={"m" + selectedModuleId}
-                    instrumentId={activeInstrument?.id || null}
-                    instrumentName={activeInstrument?.name || ""}
-                    moduleRow={modules.find((m) => m.id === selectedModuleId) || null}
-                    onSaved={() => loadInstrumentTree(activeInstrument!.id)}
-                    onDelete={handleDeleteModule}
-                  />
-                )}
-                {selectedType === "lesson" && selectedLessonId && (
-                  <LessonEditor
-                    key={"l" + selectedLessonId}
-                    instrumentId={activeInstrument?.id || null}
-                    instrumentName={activeInstrument?.name || ""}
-                    moduleId={selectedModuleId!}
-                    lessonRow={
-                      (modules.find((m) => m.id === selectedModuleId)?.lessons || []).find(
-                        (l) => l.id === selectedLessonId
-                      ) || null
-                    }
-                    onSaved={() => loadInstrumentTree(activeInstrument!.id)}
-                  />
-                )}
-                {!selectedType && (
-                  <NothingSelectedHint instrument={activeInstrument?.name || ""} modulesCount={modules.length} />
-                )}
-              </div>
-            </section>
-          </div>
+              {loadingTree && (
+                <div className="flex items-center gap-2 px-2 py-3 text-xs text-zinc-500">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Carregando trilha…
+                </div>
+              )}
+              {!loadingTree && modules.length === 0 && (
+                <div className="mt-3 text-center px-3 py-8 rounded-xl border border-dashed border-white/10 bg-[#0d0d0d]/50 w-full max-w-[320px] mx-auto overflow-hidden">
+                  <div className="text-3xl mb-2">📁</div>
+                  <div className="text-[15px] md:text-sm font-semibold text-white">Sem módulos ainda</div>
+                  <p className="mt-2 text-[12px] md:text-[12px] text-zinc-400 leading-relaxed w-full break-words">
+                    Toque no botão{" "}
+                    <span className="text-[#22c55e] font-bold inline-flex items-center gap-1 whitespace-nowrap">
+                      <PlusCircle className="w-3.5 h-3.5 shrink-0" /> Módulo
+                    </span>{" "}
+                    ali em cima 👆 para criar a trilha de <span className="text-white font-semibold whitespace-nowrap">{activeInstrument?.name || ""}</span>.
+                  </p>
+                </div>
+              )}
+              {modules.map((mod, idxMod) => {
+                const isOpen = !!expandedModules[mod.id];
+                const lessons = mod.lessons || [];
+                const isModuleSelected = selectedType === "module" && selectedModuleId === mod.id;
+                return (
+                  <div
+                    key={mod.id}
+                    className={cn(
+                      "rounded-xl border transition",
+                      isModuleSelected ? "border-[#22c55e]/40 bg-[#22c55e]/[0.035]" : "border-white/5 bg-[#0d0d0d]"
+                    )}
+                  >
+                    <div
+                      onClick={() => selectModule(mod.id)}
+                      className="w-full text-left flex items-center gap-2 px-3 py-2.5 hover:bg-white/5 rounded-t-xl transition cursor-pointer"
+                    >
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleModule(mod.id);
+                        }}
+                        className="w-10 h-10 md:w-6 md:h-6 inline-flex items-center justify-center rounded-md hover:bg-white/10 text-zinc-400 hover:text-white shrink-0"
+                      >
+                        {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                      </button>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="w-5 inline-flex items-center justify-center rounded-md bg-zinc-800 text-[10px] font-bold text-zinc-300 py-0.5">
+                            {String(idxMod + 1).padStart(2, "0")}
+                          </span>
+                          <span className="text-sm font-semibold text-white truncate">{mod.title}</span>
+                          {mod.difficulty && <DifficultyBadge d={mod.difficulty} />}
+                        </div>
+                        <div className="mt-0.5 pl-7 text-[10.5px] text-zinc-500 flex items-center gap-2">
+                          <span>{lessons.length} aula{lessons.length === 1 ? "" : "s"}</span>
+                          {typeof mod.estimated_hours === "number" && (
+                            <>
+                              <span className="opacity-50">·</span>
+                              <span>{mod.estimated_hours}h estimado</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          title="Apagar este módulo"
+                          aria-label="Apagar este módulo"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteModule(mod.id);
+                          }}
+                          className="w-9 h-9 md:w-7 md:h-7 inline-flex items-center justify-center rounded-md hover:bg-[#ef4444]/10 text-zinc-400 hover:text-[#ef4444] shrink-0 transition"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                        <AddLessonButton
+                          moduleId={mod.id}
+                          instrumentId={activeInstrument?.id || null}
+                          onCreated={() => loadInstrumentTree(activeInstrument!.id)}
+                        />
+                      </div>
+                    </div>
+
+                    {isOpen && lessons.length > 0 && (
+                      <ul className="pb-2 px-3 pt-1 space-y-1 border-t border-white/5 mt-1">
+                        {lessons.map((l, idxLess) => {
+                          const isSel = selectedType === "lesson" && selectedLessonId === l.id;
+                          return (
+                            <li key={l.id}>
+                              <button
+                                onClick={() => selectLesson(l.id, mod.id)}
+                                className={cn(
+                                  "w-full text-left group rounded-lg pl-9 pr-2 py-2 transition flex items-center gap-2",
+                                  isSel
+                                    ? "bg-gradient-to-r from-[#f97316]/15 to-transparent border border-[#f97316]/20"
+                                    : "hover:bg-white/[0.04]"
+                                )}
+                              >
+                                <span className={cn(
+                                  "w-[18px] shrink-0 inline-flex items-center justify-center text-[10px] font-bold rounded-sm",
+                                  isSel ? "bg-[#f97316] text-white" : "bg-zinc-800 text-zinc-400"
+                                )}>
+                                  {String(idxLess + 1).padStart(2, "0")}
+                                </span>
+                                <div className="flex-1 min-w-0">
+                                  <div className={cn("text-[13px] font-medium truncate", isSel ? "text-white" : "text-zinc-200")}>
+                                    {l.title}
+                                  </div>
+                                  <div className="mt-0.5 flex items-center gap-2 text-[10px] text-zinc-500">
+                                    <DifficultyBadge d={l.difficulty} />
+                                    {l.sheet_pdf_url && (
+                                      <span className="inline-flex items-center gap-1 text-blue-400/90">
+                                        <FileText className="w-2.5 h-2.5" /> PDF
+                                      </span>
+                                    )}
+                                    {l.backing_track_url && (
+                                      <span className="inline-flex items-center gap-1 text-purple-400/90">
+                                        <Music className="w-2.5 h-2.5" /> Áudio
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                    {isOpen && lessons.length === 0 && (
+                      <div className="text-[11px] text-zinc-600 px-4 py-3 border-t border-white/5 mt-1 italic">
+                        Nenhuma aula neste módulo. Clique no + acima para adicionar.
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </aside>
+
+          {/* ====== COLUNA DIREITA: DETALHE (altura natural, scroll com a página) ====== */}
+          <section
+            ref={editorColRef as any}
+            className={cn(
+              "bg-[#050505] w-full min-h-[40vh]",
+              // Mobile: empilhado normal
+              "mt-0 lg:mt-0"
+            )}
+          >
+            <div className="px-3 py-3 md:px-6 md:py-5 lg:pb-24 pb-32 w-full max-w-5xl mx-auto">
+              {selectedType === "module" && selectedModuleId && (
+                <ModuleEditor
+                  key={"m" + selectedModuleId}
+                  instrumentId={activeInstrument?.id || null}
+                  instrumentName={activeInstrument?.name || ""}
+                  moduleRow={modules.find((m) => m.id === selectedModuleId) || null}
+                  onSaved={() => loadInstrumentTree(activeInstrument!.id)}
+                  onDelete={handleDeleteModule}
+                />
+              )}
+              {selectedType === "lesson" && selectedLessonId && (
+                <LessonEditor
+                  key={"l" + selectedLessonId}
+                  instrumentId={activeInstrument?.id || null}
+                  instrumentName={activeInstrument?.name || ""}
+                  moduleId={selectedModuleId!}
+                  lessonRow={
+                    (modules.find((m) => m.id === selectedModuleId)?.lessons || []).find(
+                      (l) => l.id === selectedLessonId
+                    ) || null
+                  }
+                  onSaved={() => loadInstrumentTree(activeInstrument!.id)}
+                />
+              )}
+              {!selectedType && (
+                <NothingSelectedHint instrument={activeInstrument?.name || ""} modulesCount={modules.length} />
+              )}
+            </div>
+          </section>
         </div>
       )}
     </div>

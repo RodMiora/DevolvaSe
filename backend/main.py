@@ -2357,15 +2357,69 @@ async def update_module(module_id: str, module: ModuleUpdate):
     if not update_data:
         raise HTTPException(status_code=400, detail="Nenhum dado para atualizar")
 
-    def _upd(c: Client):
-        return supabase_admin.table('modules').update(update_data).eq('id', module_id).execute()
+    def _upd(c: Client, data: dict = update_data, extra: str = "default"):
+        return supabase_admin.table('modules').update(data).eq('id', module_id).execute()
+
+    result = None
+    used_fallback = False
     try:
         result = execute_supabase_with_retry(_upd, operation_label=f"update-module({module_id[:8]}..)")
-    except Exception:
-        result = supabase_admin.table('modules').update(update_data).eq('id', module_id).execute()
-    if not result.data:
+    except Exception as e:
+        msg = str(e)
+        is_difficulty_error = ('difficulty' in msg.lower()) and (
+            'column' in msg.lower()
+            or 'does not exist' in msg.lower()
+            or 'PGRST204' in msg
+            or 'find' in msg.lower() and 'difficulty' in msg.lower()
+        )
+        if is_difficulty_error and "difficulty" in update_data:
+            used_fallback = True
+            fallback_data = {k: v for k, v in update_data.items() if k != "difficulty"}
+            if not fallback_data:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Coluna 'difficulty' ainda não existe no banco de dados. Por favor, rode a migration SQL: ALTER TABLE IF EXISTS public.modules ADD COLUMN IF NOT EXISTS difficulty text CHECK (difficulty IN ('beginner', 'intermediate', 'advanced'));"
+                )
+            try:
+                result = execute_supabase_with_retry(
+                    lambda c, d=fallback_data: supabase_admin.table('modules').update(d).eq('id', module_id).execute(),
+                    operation_label=f"update-module-fallback-no-difficulty({module_id[:8]}..)"
+                )
+            except Exception:
+                result = supabase_admin.table('modules').update(fallback_data).eq('id', module_id).execute()
+        else:
+            try:
+                result = supabase_admin.table('modules').update(update_data).eq('id', module_id).execute()
+            except Exception as e2:
+                msg2 = str(e2)
+                is_diff_err2 = ('difficulty' in msg2.lower()) and (
+                    'column' in msg2.lower()
+                    or 'does not exist' in msg2.lower()
+                    or 'PGRST204' in msg2
+                    or 'find' in msg2.lower() and 'difficulty' in msg2.lower()
+                )
+                if is_diff_err2 and "difficulty" in update_data:
+                    used_fallback = True
+                    fallback_data = {k: v for k, v in update_data.items() if k != "difficulty"}
+                    if not fallback_data:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Coluna 'difficulty' ainda não existe no banco de dados. Por favor, rode a migration SQL: ALTER TABLE IF EXISTS public.modules ADD COLUMN IF NOT EXISTS difficulty text CHECK (difficulty IN ('beginner', 'intermediate', 'advanced'));"
+                        )
+                    result = supabase_admin.table('modules').update(fallback_data).eq('id', module_id).execute()
+                else:
+                    raise
+
+    if not result or not result.data:
         raise HTTPException(status_code=404, detail="Module not found")
-    return {"success": True, "data": result.data[0]}
+
+    payload = {"success": True, "data": result.data[0]}
+    if used_fallback:
+        payload["warning"] = (
+            "Coluna 'difficulty' não detectada no schema cache. Nível do módulo NÃO foi salvo. "
+            "Certifique-se de que a migration SQL rodou e reinicie o backend / aguarde alguns minutos para o schema cache."
+        )
+    return payload
 
 @app.delete("/modules/{module_id}")
 async def delete_module(module_id: str):
