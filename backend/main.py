@@ -616,6 +616,7 @@ class ModuleCreate(BaseModel):
     long_description: Optional[str] = None
     objectives: Optional[str] = None
     estimated_hours: Optional[int] = None
+    difficulty: Optional[str] = None
 
 class ModuleUpdate(BaseModel):
     title: Optional[str] = None
@@ -623,6 +624,7 @@ class ModuleUpdate(BaseModel):
     long_description: Optional[str] = None
     objectives: Optional[str] = None
     estimated_hours: Optional[int] = None
+    difficulty: Optional[str] = None
 
 
 class ToggleLessonLockRequest(BaseModel):
@@ -2288,6 +2290,10 @@ async def create_module(module: ModuleCreate):
         if module.long_description is not None: payload['long_description'] = module.long_description
         if module.objectives is not None: payload['objectives'] = module.objectives
         if module.estimated_hours is not None: payload['estimated_hours'] = module.estimated_hours
+        if module.difficulty is not None and str(module.difficulty).strip():
+            normalized = str(module.difficulty).strip().lower()
+            if normalized in {'beginner', 'intermediate', 'advanced'}:
+                payload['difficulty'] = normalized
 
         # INSERT DIRETO (sem RPC) — evita dependência de função RPC 'insert_module'
         def _ins(c: Client):
@@ -2340,6 +2346,13 @@ async def update_module(module_id: str, module: ModuleUpdate):
         update_data["objectives"] = module.objectives
     if module.estimated_hours is not None:
         update_data["estimated_hours"] = module.estimated_hours
+    if module.difficulty is not None:
+        if str(module.difficulty).strip():
+            normalized = str(module.difficulty).strip().lower()
+            if normalized in {'beginner', 'intermediate', 'advanced'}:
+                update_data["difficulty"] = normalized
+        else:
+            update_data["difficulty"] = None
 
     if not update_data:
         raise HTTPException(status_code=400, detail="Nenhum dado para atualizar")
