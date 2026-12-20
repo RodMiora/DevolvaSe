@@ -1800,6 +1800,8 @@ function LessonEditor({
       : "beginner") || "beginner"
   );
   const [saving, setSaving] = useState(false);
+  // Modo de exibição (padrão) vs edição — evita toques acidentais, principalmente no celular.
+  const [isEditing, setIsEditing] = useState(false);
 
   const [sheetUrl, setSheetUrl] = useState(lessonRow?.sheet_pdf_url || null);
   const [sheetName, setSheetName] = useState(lessonRow?.sheet_pdf_name || null);
@@ -1815,7 +1817,7 @@ function LessonEditor({
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playingAudio, setPlayingAudio] = useState(false);
 
-  useEffect(() => {
+  const resetFromRow = useCallback(() => {
     if (!lessonRow) return;
     setTitle(lessonRow.title || "");
     setDescription(lessonRow.description || "");
@@ -1831,6 +1833,15 @@ function LessonEditor({
     setAudioUrl(lessonRow.backing_track_url || null);
     setAudioName(lessonRow.backing_track_name || null);
   }, [lessonRow]);
+
+  useEffect(() => {
+    resetFromRow();
+  }, [resetFromRow]);
+
+  // Ao trocar de aula, sempre volta para o modo de visualização.
+  useEffect(() => {
+    setIsEditing(false);
+  }, [lessonRow?.id]);
 
   async function save() {
     if (!lessonRow) return;
@@ -1866,6 +1877,7 @@ function LessonEditor({
           alert("✅ Aula salva com sucesso!");
         }
         onSaved();
+        setIsEditing(false);
       }
     } catch (e) {
       apiAlert("Erro ao salvar aula", e);
@@ -1999,8 +2011,10 @@ function LessonEditor({
           <div className="text-[11px] uppercase font-bold tracking-wider text-zinc-500">
             {instrumentName} · Aula
           </div>
-          <h2 className="mt-1 text-xl md:text-2xl font-bold text-white">
-            {lessonRow ? `Aula ${String(lessonRow.order ?? "?").padStart(2, "0")}: Editando` : "Nova aula"}
+          <h2 className="mt-1 text-xl md:text-2xl font-bold text-white break-words">
+            {lessonRow
+              ? `Aula ${String(lessonRow.order ?? "?").padStart(2, "0")}${title.trim() ? `: ${title}` : ""}`
+              : "Nova aula"}
           </h2>
           <div className="mt-1 text-xs md:text-sm text-zinc-500 flex items-center gap-2 flex-wrap">
             <DifficultyBadge d={difficulty} long />
@@ -2016,16 +2030,155 @@ function LessonEditor({
             )}
           </div>
         </div>
-        <button
-          onClick={save}
-          disabled={saving || !title.trim() || !lessonRow}
-          className="md:mt-1 inline-flex items-center gap-2 px-4 py-3 md:py-2.5 rounded-xl bg-gradient-to-r from-[#f97316] to-[#ef4444] text-white text-sm font-bold shadow-lg shadow-orange-500/10 disabled:opacity-60 active:scale-[0.98] transition whitespace-nowrap min-h-[44px]"
-        >
-          <Save className="w-4 h-4" /> {saving ? "Salvando…" : "Salvar aula"}
-        </button>
+        <div className="md:mt-1 flex items-center gap-2 shrink-0">
+          {isEditing ? (
+            <>
+              <button
+                onClick={() => { resetFromRow(); setIsEditing(false); }}
+                disabled={saving}
+                className="inline-flex items-center gap-2 px-3.5 py-3 md:py-2.5 rounded-xl bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white text-sm font-bold transition whitespace-nowrap min-h-[44px] disabled:opacity-60"
+              >
+                <X className="w-4 h-4" /> Cancelar
+              </button>
+              <button
+                onClick={save}
+                disabled={saving || !title.trim() || !lessonRow}
+                className="inline-flex items-center gap-2 px-4 py-3 md:py-2.5 rounded-xl bg-gradient-to-r from-[#f97316] to-[#ef4444] text-white text-sm font-bold shadow-lg shadow-orange-500/10 disabled:opacity-60 active:scale-[0.98] transition whitespace-nowrap min-h-[44px]"
+              >
+                <Save className="w-4 h-4" /> {saving ? "Salvando…" : "Salvar aula"}
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={() => setIsEditing(true)}
+              disabled={!lessonRow}
+              className="inline-flex items-center gap-2 px-4 py-3 md:py-2.5 rounded-xl bg-zinc-800 text-white hover:bg-zinc-700 text-sm font-bold transition whitespace-nowrap min-h-[44px] disabled:opacity-60"
+            >
+              <Pencil className="w-4 h-4" /> Editar aula
+            </button>
+          )}
+        </div>
       </header>
 
-      <div className="grid grid-cols-1 gap-5">
+      {/* ====== MODO VISUALIZAÇÃO (somente leitura) ====== */}
+      {!isEditing && (
+        <div className="grid grid-cols-1 gap-5">
+          <div className="grid grid-cols-1 md:grid-cols-[1fr_200px] gap-4">
+            <div>
+              <Label>Título da aula</Label>
+              <ValueBox muted={!title}>{title || "Sem título"}</ValueBox>
+            </div>
+            <div>
+              <Label>Dificuldade</Label>
+              <div className="w-full px-3.5 py-3 rounded-xl border border-white/5 bg-zinc-900/60">
+                <DifficultyBadge d={difficulty} long />
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <Label>Resumo curto (1 linha, para listagens)</Label>
+            <ValueBox muted={!description}>{description || "Sem resumo"}</ValueBox>
+          </div>
+
+          <div>
+            <Label>Descrição completa / Passo-a-passo do que ensinar</Label>
+            <ValueBox muted={!longDescription}>{longDescription || "Sem descrição"}</ValueBox>
+          </div>
+
+          <div>
+            <Label>Objetivos de aprendizagem da aula</Label>
+            <ValueBox muted={!objectives}>{objectives || "Sem objetivos definidos"}</ValueBox>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+            {/* Cifra / PDF */}
+            <div>
+              <Label>
+                <span className="inline-flex items-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5 text-blue-400" /> Cifra / Tablatura (PDF)
+                </span>
+              </Label>
+              {sheetUrl ? (
+                <div className="rounded-2xl border border-blue-500/20 bg-blue-500/[0.05] p-4 space-y-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-11 h-11 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center shrink-0">
+                      <FileText className="w-5 h-5 text-blue-400" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-bold text-white truncate">{sheetName || "Cifra.pdf"}</div>
+                    </div>
+                    <a
+                      href={sheetUrl || undefined}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-[11px] font-bold text-blue-300 hover:bg-blue-500/20 transition shrink-0"
+                    >
+                      <Download className="w-3 h-3" /> Baixar
+                    </a>
+                  </div>
+                  <iframe
+                    src={(sheetUrl || "") + "#toolbar=1"}
+                    className="w-full h-[360px] md:h-[260px] rounded-xl bg-white/5 border border-white/10"
+                    title="Pré-visualização PDF"
+                  />
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-dashed border-white/10 bg-zinc-900/30 px-4 py-6 text-center text-[12px] text-zinc-500">
+                  Nenhuma cifra anexada
+                </div>
+              )}
+            </div>
+
+            {/* Backing track */}
+            <div>
+              <Label>
+                <span className="inline-flex items-center gap-1.5">
+                  <Music className="w-3.5 h-3.5 text-purple-400" /> Backing Track (áudio MP3)
+                </span>
+              </Label>
+              {audioUrl ? (
+                <div className="rounded-2xl border border-purple-500/20 bg-purple-500/[0.05] p-4 space-y-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-11 h-11 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center shrink-0">
+                      <Music className="w-5 h-5 text-purple-400" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-bold text-white truncate">{audioName || "backing_track.mp3"}</div>
+                    </div>
+                    <a
+                      href={audioUrl || undefined}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-[11px] font-bold text-zinc-300 hover:bg-white/10 hover:text-white transition shrink-0"
+                    >
+                      <Download className="w-3 h-3" /> Baixar
+                    </a>
+                  </div>
+                  <audio
+                    ref={audioRef}
+                    src={audioUrl || undefined}
+                    onPlay={() => setPlayingAudio(true)}
+                    onPause={() => setPlayingAudio(false)}
+                    onEnded={() => setPlayingAudio(false)}
+                    controls
+                    className="w-full rounded-xl"
+                  >
+                    Seu navegador não suporta tag de áudio.
+                  </audio>
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-dashed border-white/10 bg-zinc-900/30 px-4 py-6 text-center text-[12px] text-zinc-500">
+                  Nenhum backing track anexado
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ====== MODO EDIÇÃO ====== */}
+      <div className={cn("grid grid-cols-1 gap-5", !isEditing && "hidden")}>
         <div className="grid grid-cols-1 md:grid-cols-[1fr_200px] gap-4">
           <div>
             <Label>Título da aula</Label>
@@ -2311,6 +2464,19 @@ function LessonEditor({
 function Label({ children }: { children: React.ReactNode }) {
   return (
     <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 mb-1.5 ml-0.5">{children}</div>
+  );
+}
+
+function ValueBox({ children, muted = false }: { children: React.ReactNode; muted?: boolean }) {
+  return (
+    <div
+      className={cn(
+        "w-full px-3.5 py-3 rounded-xl border border-white/5 bg-zinc-900/60 text-sm whitespace-pre-wrap break-words",
+        muted ? "text-zinc-500 italic" : "text-white"
+      )}
+    >
+      {children}
+    </div>
   );
 }
 
