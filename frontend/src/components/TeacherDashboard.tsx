@@ -3151,7 +3151,7 @@ export default function TeacherDashboard() {
 
       {/* COLUNA 3 - Área de Ação */}
       <main className={cn(
-        "flex-1 flex flex-col bg-black relative",
+        "flex-1 flex flex-col bg-black relative min-w-0",
         (activeTab === 'dashboard' || activeTab === 'config' || activeTab === 'biblioteca' || activeTab === 'biblioteca_musical') ? "flex" : 
         (isMobileDetailsView ? "flex" : "hidden md:flex")
       )}>

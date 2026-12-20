@@ -89,7 +89,7 @@ export default function MobileLayout({
   };
 
   return (
-    <div className="fixed inset-0 w-screen h-screen flex flex-col bg-black text-white overflow-hidden select-none font-sans">
+    <div className="fixed inset-0 w-full h-screen flex flex-col bg-black text-white overflow-hidden select-none font-sans">
       {/* Header Fixo - Altura fixa de 96px */}
       <header className="h-[96px] flex flex-col justify-center bg-black z-50 flex-shrink-0">
         <div className="flex justify-between items-center px-3 mb-2">
