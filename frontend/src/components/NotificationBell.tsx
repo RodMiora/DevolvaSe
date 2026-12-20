@@ -3,6 +3,43 @@ import { Bell, CheckCheck, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { apiFetch, apiAlert } from "@/lib/api";
 
+// Contexto de áudio compartilhado (criado sob demanda, liberado no 1º toque do usuário).
+let _audioCtx: AudioContext | null = null;
+
+function ensureAudioCtx(): AudioContext | null {
+  try {
+    const AC = (window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext);
+    if (!AC) return null;
+    if (!_audioCtx) _audioCtx = new AC();
+    if (_audioCtx.state === "suspended") _audioCtx.resume().catch(() => {});
+    return _audioCtx;
+  } catch {
+    return null;
+  }
+}
+
+function playAlertBeep() {
+  try {
+    const ctx = ensureAudioCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(880, now);
+    osc.frequency.setValueAtTime(1180, now + 0.12);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.18, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.32);
+  } catch {
+    // Silencioso (navegador pode bloquear áudio até interação)
+  }
+}
+
 export type NotificationRow = {
   id: string;
   user_id: string;
@@ -33,6 +70,29 @@ export default function NotificationBell({
   const containerRef = useRef<HTMLDivElement>(null);
   const openRef = useRef(open);
   openRef.current = open;
+  const prevUnreadRef = useRef<number | null>(null);
+
+  // Libera o áudio no primeiro toque (navegadores bloqueiam som antes de interação).
+  useEffect(() => {
+    const unlock = () => ensureAudioCtx();
+    document.addEventListener("pointerdown", unlock, { once: true });
+    return () => document.removeEventListener("pointerdown", unlock);
+  }, []);
+
+  // Aviso (som/vibração) quando chega notificação nova — respeita as preferências salvas.
+  useEffect(() => {
+    const prev = prevUnreadRef.current;
+    prevUnreadRef.current = unreadCount;
+    if (prev == null || unreadCount <= prev) return;
+    try {
+      if (localStorage.getItem("notif_sound") !== "0") playAlertBeep();
+      if (localStorage.getItem("notif_vibrate") !== "0" && typeof navigator.vibrate === "function") {
+        navigator.vibrate(200);
+      }
+    } catch {
+      // Silencioso
+    }
+  }, [unreadCount]);
 
   const loadNotifications = useCallback(
     async (includeRead = true) => {

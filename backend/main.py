@@ -1,10 +1,13 @@
 import os
+import asyncio
 import subprocess
 import boto3
 import uuid
 import tempfile
 import time
 import traceback
+import re
+from datetime import datetime, timezone
 from dotenv import load_dotenv
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, Path, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -352,6 +355,135 @@ def _is_trusted_origin(origin: Optional[str]) -> bool:
     return False
 
 
+# ==== Autenticação (Bearer JWT do Supabase) ====
+# Rotas que NÃO exigem token: health check do Render, pagina raiz e docs.
+AUTH_PUBLIC_PATHS = {
+    "/",
+    "/health",
+    "/healthz",
+    "/docs",
+    "/redoc",
+    "/openapi.json",
+    "/favicon.ico",
+}
+
+# Cache curto de tokens já validados -> (info do usuário, timestamp de expiração).
+# Evita uma ida ao Supabase Auth a cada requisição, sem abrir mão da validação.
+_token_cache: dict[str, tuple[dict, float]] = {}
+_TOKEN_CACHE_TTL = 60.0  # segundos
+_TOKEN_CACHE_MAX = 256
+
+
+def _extract_bearer_token(request: Request) -> str:
+    header = request.headers.get("authorization") or ""
+    if header[:7].lower() == "bearer ":
+        return header[7:].strip()
+    return ""
+
+
+async def _resolve_token_user(token: str) -> Optional[dict]:
+    """Valida o token no Supabase Auth e devolve {id, email, role} ou None se inválido."""
+    now = time.time()
+    cached = _token_cache.get(token)
+    if cached is not None and cached[1] > now:
+        return cached[0]
+
+    def _get_user():
+        return supabase_admin.auth.get_user(token)
+
+    try:
+        resp = await asyncio.to_thread(_get_user)
+    except Exception as exc:
+        # Token inválido/expirado normalmente chega como exceção do supabase-py.
+        print(f"[auth] token rejeitado: {type(exc).__name__}: {str(exc)[:160]}")
+        return None
+
+    user = getattr(resp, "user", None)
+    if user is None or not getattr(user, "id", None):
+        return None
+
+    info = {"id": user.id, "email": getattr(user, "email", None), "role": "student"}
+    try:
+        def _get_role():
+            return supabase_admin.table("profiles").select("role").eq("id", user.id).limit(1).execute()
+        role_resp = await asyncio.to_thread(_get_role)
+        rows = getattr(role_resp, "data", None) or []
+        if rows and rows[0].get("role"):
+            info["role"] = rows[0]["role"]
+    except Exception as exc:
+        # Sem role definida, tratamos como aluno (postura mais restritiva).
+        print(f"[auth] falha ao ler role ({type(exc).__name__}): {str(exc)[:160]}")
+
+    if len(_token_cache) >= _TOKEN_CACHE_MAX:
+        _token_cache.clear()
+    _token_cache[token] = (info, now + _TOKEN_CACHE_TTL)
+    return info
+
+
+# ==== Autorização por papel ====
+# O professor tem acesso total. O aluno é restrito por padrão: só entra nas rotas
+# listadas abaixo e nunca em nome de outro usuário.
+_TEACHER_ROLE = "teacher"
+_STUDENT_ALLOWED_ROUTES: list[tuple[str, "re.Pattern[str]"]] = [
+    ("GET", re.compile(r"^/course-modules$")),
+    ("GET", re.compile(r"^/course-lessons$")),
+    ("GET", re.compile(r"^/course-videos$")),
+    ("GET", re.compile(r"^/course-videos/access$")),
+    ("POST", re.compile(r"^/upload-exercise$")),
+    ("DELETE", re.compile(r"^/admin/delete-exercise$")),
+    ("POST", re.compile(r"^/upload-audio$")),
+    ("POST", re.compile(r"^/upload-chat-file$")),
+    ("POST", re.compile(r"^/student/practice-logs$")),
+    ("GET", re.compile(r"^/student/practice-logs/[^/]+$")),
+    ("GET", re.compile(r"^/notifications/[^/]+$")),
+    ("GET", re.compile(r"^/notifications/[^/]+/unread-count$")),
+    ("PATCH", re.compile(r"^/notifications/[^/]+/mark-read$")),
+    ("PATCH", re.compile(r"^/notifications/[^/]+/mark-all-read$")),
+    ("GET", re.compile(r"^/students/[^/]+/history$")),
+]
+
+# Rotas em que o aluno só pode consultar o próprio id (extraído da URL/query).
+_STUDENT_SELF_ID_ROUTES: list[tuple[str, "re.Pattern[str]", str]] = [
+    ("GET", re.compile(r"^/course-videos/access$"), "query"),
+    ("GET", re.compile(r"^/student/practice-logs/(?P<val>[^/]+)$"), "group"),
+    ("GET", re.compile(r"^/notifications/(?P<val>[^/]+)$"), "group"),
+    ("GET", re.compile(r"^/notifications/(?P<val>[^/]+)/unread-count$"), "group"),
+    ("PATCH", re.compile(r"^/notifications/(?P<val>[^/]+)/mark-read$"), "group"),
+    ("PATCH", re.compile(r"^/notifications/(?P<val>[^/]+)/mark-all-read$"), "group"),
+    ("GET", re.compile(r"^/students/(?P<val>[^/]+)/history$"), "group"),
+]
+
+
+def _student_route_denial(request: Request, user_id: str) -> Optional[JSONResponse]:
+    """Retorna uma resposta 403 se o aluno não puder acessar a rota, ou None se puder."""
+    path = request.url.path
+    method = request.method
+    if not any(m == method and rx.match(path) for m, rx in _STUDENT_ALLOWED_ROUTES):
+        return JSONResponse(status_code=403, content={"detail": "Acesso não permitido."})
+
+    # "Só o próprio id": valida rotas que carregam o id na URL/query.
+    for m, rx, source in _STUDENT_SELF_ID_ROUTES:
+        if m != method:
+            continue
+        match = rx.match(path)
+        if not match:
+            continue
+        claimed = request.query_params.get("student_id") if source == "query" else match.groupdict().get("val")
+        if claimed and str(claimed) != str(user_id):
+            return JSONResponse(status_code=403, content={"detail": "Acesso não permitido."})
+        break
+    return None
+
+
+def _enforce_self_id(request: Request, claimed_id: Optional[str]) -> None:
+    """Bloqueia aluno tentando agir em nome de outro usuário (rotas com id no corpo)."""
+    if getattr(request.state, "user_role", None) == _TEACHER_ROLE:
+        return
+    uid = getattr(request.state, "user_id", None)
+    if claimed_id and uid and str(claimed_id) != str(uid):
+        raise HTTPException(status_code=403, detail="Acesso não permitido.")
+
+
 @app.middleware("http")
 async def cors_and_security_middleware(request: Request, call_next):
     origin = request.headers.get("origin")
@@ -373,13 +505,36 @@ async def cors_and_security_middleware(request: Request, call_next):
         }
         return JSONResponse(status_code=204, content=None, headers=headers)
 
-    try:
-        response = await call_next(request)
-    except HTTPException as he:
-        detail = he.detail if isinstance(he.detail, (str, dict, list)) else str(he.detail)
-        response = JSONResponse(status_code=he.status_code, content={"detail": detail})
-    except Exception as e:
-        response = JSONResponse(status_code=500, content={"detail": str(e)})
+    # ==== Autenticação: exige um token válido do Supabase em todas as rotas ====
+    auth_response: Optional[JSONResponse] = None
+    if request.url.path not in AUTH_PUBLIC_PATHS:
+        token = _extract_bearer_token(request)
+        user_info = await _resolve_token_user(token) if token else None
+        if user_info is None:
+            auth_response = JSONResponse(
+                status_code=401,
+                content={"detail": "Sessão expirada ou inválida. Faça login novamente."},
+            )
+        else:
+            # Identidade confiável do chamador (o cliente não pode forjá-la).
+            request.state.user_id = user_info["id"]
+            request.state.user_email = user_info.get("email")
+            request.state.user_role = user_info.get("role", "student")
+            if request.state.user_role != _TEACHER_ROLE:
+                denial = _student_route_denial(request, user_info["id"])
+                if denial is not None:
+                    auth_response = denial
+
+    if auth_response is not None:
+        response = auth_response
+    else:
+        try:
+            response = await call_next(request)
+        except HTTPException as he:
+            detail = he.detail if isinstance(he.detail, (str, dict, list)) else str(he.detail)
+            response = JSONResponse(status_code=he.status_code, content={"detail": detail})
+        except Exception as e:
+            response = JSONResponse(status_code=500, content={"detail": str(e)})
 
     # Aplica headers de segurança e CORS dinâmicos em todas as respostas
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -602,6 +757,25 @@ class StudentUpdate(BaseModel):
     full_name: Optional[str] = None
     instruments: Optional[list[str]] = None
     phone: Optional[str] = None
+    notes: Optional[str] = None
+
+class StudentCredentialsUpdate(BaseModel):
+    username: Optional[str] = None
+    password: Optional[str] = None
+
+
+def normalize_student_instruments(values: Optional[list[str]]) -> list[str]:
+    """Remove itens vazios e duplicados, preservando a primeira grafia recebida."""
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values or []:
+        name = str(value or "").strip()
+        key = name.casefold()
+        if name and key not in seen:
+            seen.add(key)
+            result.append(name)
+    return result
+
 
 class InstrumentCreate(BaseModel):
     name: str
@@ -625,6 +799,7 @@ class ModuleUpdate(BaseModel):
     objectives: Optional[str] = None
     estimated_hours: Optional[int] = None
     difficulty: Optional[str] = None
+    order: Optional[int] = None
 
 
 class ToggleLessonLockRequest(BaseModel):
@@ -660,6 +835,100 @@ class LessonLibraryUpdate(BaseModel):
     sheet_pdf_name: Optional[str] = None
     backing_track_url: Optional[str] = None
     backing_track_name: Optional[str] = None
+    order: Optional[int] = None
+    module_id: Optional[str] = None
+
+
+class LessonUpdate(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    order: Optional[int] = None
+    module_id: Optional[str] = None
+
+
+# =====================================================================
+# PASSO 1: DESACOPLAMENTO — Course Videos (vídeos de Meus Cursos = entidade SEPARADA de lessons)
+# =====================================================================
+class CourseVideoCreateRequest(BaseModel):
+    teacher_id: str
+    student_id: Optional[str] = None
+    course_id: Optional[str] = None
+    lesson_id: Optional[str] = None  # FK OPCIONAL para lessons (Biblioteca Guiada)
+    title: str
+    description: Optional[str] = None
+
+
+class CourseVideoListRequest(BaseModel):
+    teacher_id: Optional[str] = None
+    student_id: Optional[str] = None
+    course_id: Optional[str] = None
+    lesson_id: Optional[str] = None
+
+
+class ReorderModulesRequest(BaseModel):
+    instrument_id: str
+    # Lista de ids de módulo na ORDEM DESEJADA (posição 0 = order=1, posição 1 = order=2, ...)
+    module_ids: list[str]
+
+
+class ReorderLessonsRequest(BaseModel):
+    module_id: str
+    # Lista de ids de aula na ORDEM DESEJADA
+    lesson_ids: list[str]
+
+
+class MoveLessonRequest(BaseModel):
+    lesson_id: str
+    target_module_id: str
+    # (opcional) posição zero-based no módulo alvo. Se None, vai pro final.
+    target_index: Optional[int] = None
+
+
+# =====================================================================
+# DESACOPLAMENTO: Course Modules (módulos do MEUS CURSOS = SEPARADO de modules da Biblioteca)
+# =====================================================================
+class CourseModuleCreate(BaseModel):
+    course_id: str  # ID do "curso" (curso do aluno/instrumento)
+    title: str
+    description: Optional[str] = ""
+    order: Optional[int] = None
+
+
+class CourseModuleUpdate(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    order: Optional[int] = None
+
+
+class CourseLessonCreate(BaseModel):
+    course_id: str
+    module_id: str  # FK -> course_modules.id
+    title: str
+    description: Optional[str] = ""
+    order: Optional[int] = None
+    library_lesson_id: Optional[str] = None  # FK OPCIONAL -> lessons.id (Biblioteca Guiada)
+
+
+class CourseLessonUpdate(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    order: Optional[int] = None
+    module_id: Optional[str] = None
+    library_lesson_id: Optional[str] = None
+
+
+# =====================================================================
+# LIBERAÇÃO DE VÍDEO POR ALUNO (Meus Cursos) — student_course_video_access
+# O professor libera/bloqueia CADA vídeo de Meus Cursos individualmente por aluno.
+# =====================================================================
+class CourseVideoReleaseItem(BaseModel):
+    course_video_id: str
+    is_released: bool = True
+
+
+class CourseVideoReleaseRequest(BaseModel):
+    student_id: str
+    items: list[CourseVideoReleaseItem]
 
 
 # =====================================================================
@@ -808,7 +1077,7 @@ async def create_student(student: StudentCreate):
             raise HTTPException(status_code=400, detail="Erro ao criar usuário no Auth")
 
         user_id = auth_response.user.id
-        instruments_str = ", ".join(student.instruments) if student.instruments else ""
+        instruments_str = ", ".join(normalize_student_instruments(student.instruments))
         profile_data = {
             "id": user_id,
             "full_name": student.full_name,
@@ -863,20 +1132,121 @@ async def update_student(student_id: str, student: StudentUpdate):
         if student.full_name:
             profile_data["full_name"] = student.full_name
         if student.instruments is not None:
-            instruments_str = ", ".join(student.instruments)
+            instruments_str = ", ".join(normalize_student_instruments(student.instruments))
             profile_data["instrument"] = instruments_str
         if student.phone is not None:
             profile_data["phone"] = student.phone
+        if student.notes is not None:
+            profile_data["notes"] = student.notes
 
         def _do_update(c: Client):
             return c.table('profiles').update(profile_data).eq('id', student_id).execute()
-        result = execute_supabase_with_retry(_do_update, operation_label=f"update-student({student_id[:8]}..)")
+        try:
+            result = execute_supabase_with_retry(_do_update, operation_label=f"update-student({student_id[:8]}..)")
+        except Exception as upd_e:
+            upd_msg = str(upd_e).lower()
+            if "notes" in profile_data and "column" in upd_msg and "notes" in upd_msg:
+                print("[AVISO update-student] Coluna notes nao existe em profiles. Atualizando sem ela.")
+                profile_data.pop("notes", None)
+                def _do_update_fb(c: Client):
+                    return c.table('profiles').update(profile_data).eq('id', student_id).execute()
+                result = execute_supabase_with_retry(_do_update_fb, operation_label=f"update-student:fallback({student_id[:8]}..)")
+            else:
+                raise
         print(f"✅ Perfil atualizado para aluno {student_id}: {result}")
 
         return {"status": "success"}
 
     except Exception as e:
         print(f"Erro ao atualizar aluno: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/admin/students/{student_id}/credentials")
+async def get_student_credentials(student_id: str):
+    """Retorna o usuario de login (username), data de entrada e anotacoes do aluno."""
+    try:
+        import inspect
+
+        async def _maybe_await(value):
+            if inspect.isawaitable(value):
+                return await value
+            return value
+
+        username = None
+        email = None
+        created_at = None
+        try:
+            user_resp = await _maybe_await(supabase_admin.auth.admin.get_user_by_id(student_id))
+            user = getattr(user_resp, "user", None)
+            if user:
+                meta = getattr(user, "user_metadata", None) or {}
+                username = meta.get("username")
+                email = getattr(user, "email", None)
+                created_at = getattr(user, "created_at", None)
+        except Exception as ue:
+            print(f"[credentials] WARN auth: {ue}")
+
+        if not username and email and "@devolvase.app" in email:
+            username = email.split("@", 1)[0]
+
+        notes = None
+        try:
+            def _get_profile(c: Client):
+                return c.table("profiles").select("created_at,notes").eq("id", student_id).limit(1).execute()
+            pr = execute_supabase_with_retry(_get_profile, operation_label=f"credentials({student_id[:8]}..)")
+            row = (pr.data or [None])[0]
+            if row:
+                created_at = created_at or row.get("created_at")
+                notes = row.get("notes")
+        except Exception as pe:
+            print(f"[credentials] WARN profiles: {pe}")
+
+        return {"username": username, "email": email, "created_at": created_at, "notes": notes}
+
+    except Exception as e:
+        print(f"Erro ao buscar credenciais do aluno: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.put("/admin/students/{student_id}/credentials")
+async def update_student_credentials(student_id: str, payload: StudentCredentialsUpdate):
+    """Altera o usuario de login (username) e/ou redefine a senha do aluno."""
+    try:
+        import inspect
+
+        async def _maybe_await(value):
+            if inspect.isawaitable(value):
+                return await value
+            return value
+
+        new_username = (payload.username or "").strip()
+        new_password = (payload.password or "").strip()
+
+        attrs: dict = {}
+        if new_username:
+            attrs["email"] = f"{new_username.lower()}@devolvase.app"
+            attrs["user_metadata"] = {"username": new_username}
+        if new_password:
+            attrs["password"] = new_password
+
+        if not attrs:
+            raise HTTPException(status_code=400, detail="Nada para atualizar")
+
+        try:
+            await _maybe_await(supabase_admin.auth.admin.update_user_by_id(student_id, attrs))
+        except Exception as auth_e:
+            msg = str(auth_e).lower()
+            if "already" in msg or "duplicate" in msg or "exists" in msg or "registered" in msg:
+                raise HTTPException(status_code=409, detail="Este usuario de login ja esta em uso")
+            raise auth_e
+
+        return {"status": "success", "username": new_username or None}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"Erro ao atualizar credenciais do aluno: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.delete("/admin/students/{student_id}")
@@ -1305,8 +1675,9 @@ async def delete_instructor_note(note_id: str):
 # FASE 3 - DIÁRIO DE TREINO (Practice Logs) - Endpoints
 # =====================================================================
 @app.post("/student/practice-logs")
-async def create_practice_log(request: PracticeLogCreateRequest):
+async def create_practice_log(request: PracticeLogCreateRequest, http_request: Request):
     """Registra um treino no diário do aluno."""
+    _enforce_self_id(http_request, request.student_id)
     try:
         if request.duration_minutes <= 0:
             raise HTTPException(status_code=400, detail="duration_minutes deve ser maior que zero")
@@ -1567,10 +1938,18 @@ s3_client = boto3.client(
 
 @app.post("/upload-exercise")
 async def upload_exercise(
+    http_request: Request,
     student_id: str = Form(...),
-    lesson_id: str = Form(...),
+    lesson_id: Optional[str] = Form(None),  # aula da BIBLIOTECA GUIADA (legado)
+    course_lesson_id: Optional[str] = Form(None),  # aula PRÓPRIA de Meus Cursos
     video: UploadFile = File(...)
 ):
+    _enforce_self_id(http_request, student_id)
+    lesson_id = str(lesson_id).strip() if lesson_id else None
+    course_lesson_id = str(course_lesson_id).strip() if course_lesson_id else None
+    if not lesson_id and not course_lesson_id:
+        raise HTTPException(status_code=400, detail="Informe lesson_id (Biblioteca) ou course_lesson_id (Meus Cursos).")
+
     file_id = str(uuid.uuid4())
     temp_input = f"temp_{file_id}_{video.filename}"
     temp_output = f"compressed_{file_id}.mp4"
@@ -1672,16 +2051,22 @@ async def upload_exercise(
         
         def sync_db_ops():
             try:
+                target_id = lesson_id or course_lesson_id or ''
                 print(f"[DEBUG UPLOAD-EXERCISE] Iniciando insert no Supabase...")
                 print(f"   student_id: {student_id}")
                 print(f"   lesson_id: {lesson_id}")
                 print(f"   video_url: {video_url}")
 
                 def _check_existing(c: Client):
-                    return c.table('exercises').select('id, video_url').eq('student_id', student_id).eq('lesson_id', lesson_id).order('created_at', desc=True).limit(1).execute()
+                    q = c.table('exercises').select('id, video_url').eq('student_id', student_id)
+                    if lesson_id:
+                        q = q.eq('lesson_id', lesson_id)
+                    else:
+                        q = q.eq('course_lesson_id', course_lesson_id)
+                    return q.order('created_at', desc=True).limit(1).execute()
                 existing_result = execute_supabase_with_retry(
                     _check_existing,
-                    operation_label=f"upload-exercise:exists({student_id[:8]}..,{lesson_id[:8]}..)"
+                    operation_label=f"upload-exercise:exists({student_id[:8]}..,{target_id[:8]}..)"
                 )
                 print(f"[DEBUG UPLOAD-EXERCISE] Existentes: {existing_result.data}")
 
@@ -1707,50 +2092,90 @@ async def upload_exercise(
                         }).eq('id', existing['id']).execute()
                     update_result = execute_supabase_with_retry(
                         _do_update,
-                        operation_label=f"upload-exercise:update({student_id[:8]}..,{lesson_id[:8]}..)"
+                        operation_label=f"upload-exercise:update({student_id[:8]}..,{target_id[:8]}..)"
                     )
                     print(f"[DEBUG UPLOAD-EXERCISE] Update result: {update_result.data}")
                     exercise_result = update_result.data
                 else:
                     def _do_insert(c: Client):
-                        return c.table('exercises').insert({
+                        new_row = {
                             'student_id': student_id,
-                            'lesson_id': lesson_id,
                             'video_url': video_url,
                             'thumbnail_url': None,
                             'status': 'submitted'
-                        }).execute()
+                        }
+                        if lesson_id:
+                            new_row['lesson_id'] = lesson_id
+                        if course_lesson_id:
+                            new_row['course_lesson_id'] = course_lesson_id
+                        return c.table('exercises').insert(new_row).execute()
                     insert_result = execute_supabase_with_retry(
                         _do_insert,
-                        operation_label=f"upload-exercise:insert({student_id[:8]}..,{lesson_id[:8]}..)"
+                        operation_label=f"upload-exercise:insert({student_id[:8]}..,{target_id[:8]}..)"
                     )
                     print(f"[DEBUG UPLOAD-EXERCISE] Insert result: {insert_result.data}")
                     exercise_result = insert_result.data
 
-                print(f"[DEBUG UPLOAD-EXERCISE] Atualizando student_lessons para pending_review...")
-                sl_label = f"upload-exercise:student-lessons({student_id[:8]}..,{lesson_id[:8]}..)"
-                sl_result, used_fb_sl, status_exists_now_sl = _upsert_student_lessons_status_safely(
-                    row={
-                        'student_id': student_id,
-                        'lesson_id': lesson_id,
-                        'is_locked': False,
-                        'is_completed': False,
-                        'status': 'pending_review'
-                    },
-                    fallback_row_no_status={
-                        'student_id': student_id,
-                        'lesson_id': lesson_id,
-                        'is_locked': False,
-                        'is_completed': False
-                    },
-                    label=sl_label,
-                    on_conflict='student_id,lesson_id'
-                )
-                if used_fb_sl:
-                    print(f"[AVISO UPLOAD-EXERCISE] Falha ao atualizar status student_lessons (fallback, sem coluna status): status_exists={status_exists_now_sl}")
-                    print(f"[DEBUG UPLOAD-EXERCISE] student_lessons fallback: {sl_result.data}")
-                else:
-                    print(f"[DEBUG UPLOAD-EXERCISE] student_lessons atualizado (cache_ok={status_exists_now_sl}): {sl_result.data}")
+                # Limpeza: remove eventuais DUPLICATAS antigas da mesma aula,
+                # mantendo apenas a linha atual (evita acúmulo de vídeos órfãos).
+                try:
+                    kept_id = exercise_result[0]['id'] if (exercise_result and len(exercise_result) > 0) else None
+
+                    def _cleanup_dups(c: Client):
+                        q = c.table('exercises').select('id, video_url').eq('student_id', student_id)
+                        if lesson_id:
+                            q = q.eq('lesson_id', lesson_id)
+                        else:
+                            q = q.eq('course_lesson_id', course_lesson_id)
+                        rows = q.execute().data or []
+                        dups = [r for r in rows if r.get('id') != kept_id]
+                        for d in dups:
+                            dup_key = _extract_r2_key(d.get('video_url'))
+                            if dup_key and dup_key != r2_key:
+                                try:
+                                    s3_client.delete_object(Bucket=settings.R2_BUCKET_NAME, Key=dup_key)
+                                except Exception:
+                                    pass
+                            c.table('exercises').delete().eq('id', d['id']).execute()
+                        return len(dups)
+
+                    dups_count = execute_supabase_with_retry(
+                        _cleanup_dups,
+                        operation_label=f"upload-exercise:dedup({student_id[:8]}..,{target_id[:8]}..)"
+                    )
+                    if dups_count:
+                        print(f"[UPLOAD-EXERCISE] Removidas {dups_count} duplicata(s) antiga(s) desta aula")
+                except Exception as de:
+                    print(f"[UPLOAD-EXERCISE] Falha na limpeza de duplicatas (continuando): {de}")
+
+                # Student_lessons só existe para aulas da BIBLIOTECA (lesson_id).
+                # Exercícios de Meus Cursos (course_lesson_id) não usam essa tabela —
+                # o status do aluno ali é controlado pela liberação por vídeo.
+                if lesson_id:
+                    print(f"[DEBUG UPLOAD-EXERCISE] Atualizando student_lessons para pending_review...")
+                    sl_label = f"upload-exercise:student-lessons({student_id[:8]}..,{target_id[:8]}..)"
+                    sl_result, used_fb_sl, status_exists_now_sl = _upsert_student_lessons_status_safely(
+                        row={
+                            'student_id': student_id,
+                            'lesson_id': lesson_id,
+                            'is_locked': False,
+                            'is_completed': False,
+                            'status': 'pending_review'
+                        },
+                        fallback_row_no_status={
+                            'student_id': student_id,
+                            'lesson_id': lesson_id,
+                            'is_locked': False,
+                            'is_completed': False
+                        },
+                        label=sl_label,
+                        on_conflict='student_id,lesson_id'
+                    )
+                    if used_fb_sl:
+                        print(f"[AVISO UPLOAD-EXERCISE] Falha ao atualizar status student_lessons (fallback, sem coluna status): status_exists={status_exists_now_sl}")
+                        print(f"[DEBUG UPLOAD-EXERCISE] student_lessons fallback: {sl_result.data}")
+                    else:
+                        print(f"[DEBUG UPLOAD-EXERCISE] student_lessons atualizado (cache_ok={status_exists_now_sl}): {sl_result.data}")
 
                 return exercise_result
             except Exception as e:
@@ -1771,9 +2196,14 @@ async def upload_exercise(
             # Busca título da aula para mensagem mais rica
             lesson_title = None
             try:
-                def _sel_lesson(c: Client):
-                    return c.table('lessons').select('title').eq('id', lesson_id).limit(1).execute()
-                lr = execute_supabase_with_retry(_sel_lesson, operation_label=f"notif-lesson-title({lesson_id[:8]}..)")
+                if lesson_id:
+                    def _sel_lesson(c: Client):
+                        return c.table('lessons').select('title').eq('id', lesson_id).limit(1).execute()
+                    lr = execute_supabase_with_retry(_sel_lesson, operation_label=f"notif-lesson-title({lesson_id[:8]}..)")
+                else:
+                    def _sel_lesson(c: Client):
+                        return c.table('course_lessons').select('title').eq('id', course_lesson_id).limit(1).execute()
+                    lr = execute_supabase_with_retry(_sel_lesson, operation_label=f"notif-course-lesson-title({str(course_lesson_id)[:8]}..)")
                 if lr.data and len(lr.data) > 0:
                     lesson_title = lr.data[0].get('title')
             except Exception as _e:
@@ -1818,11 +2248,13 @@ async def upload_exercise(
 class DeleteExerciseRequest(BaseModel):
     exercise_id: Optional[str] = None
     student_id: str
-    lesson_id: str
+    lesson_id: Optional[str] = None
+    course_lesson_id: Optional[str] = None
 
 @app.delete("/admin/delete-exercise")
-async def delete_exercise(req: DeleteExerciseRequest):
+async def delete_exercise(req: DeleteExerciseRequest, http_request: Request):
     """Deleta um exercicio da tabela exercises e do R2, alem de resetar o status da student_lessons para unlocked."""
+    _enforce_self_id(http_request, req.student_id)
     try:
         from concurrent.futures import ThreadPoolExecutor
         import asyncio
@@ -1850,7 +2282,13 @@ async def delete_exercise(req: DeleteExerciseRequest):
                 r = execute_supabase_with_retry(_sel1, operation_label=f"delete-exercise:select1({req.exercise_id[:8]}..)")
                 if r.data and len(r.data) > 0:
                     existing = r.data[0]
-            else:
+            elif req.course_lesson_id:
+                def _sel_cl(c: Client):
+                    return c.table('exercises').select('*').eq('student_id', req.student_id).eq('course_lesson_id', req.course_lesson_id).execute()
+                r = execute_supabase_with_retry(_sel_cl, operation_label=f"delete-exercise:select-cl({req.student_id[:8]}..,{req.course_lesson_id[:8]}..)")
+                if r.data and len(r.data) > 0:
+                    existing = r.data[0]
+            elif req.lesson_id:
                 def _sel2(c: Client):
                     return c.table('exercises').select('*').eq('student_id', req.student_id).eq('lesson_id', req.lesson_id).execute()
                 r = execute_supabase_with_retry(_sel2, operation_label=f"delete-exercise:select2({req.student_id[:8]}..,{req.lesson_id[:8]}..)")
@@ -1875,31 +2313,36 @@ async def delete_exercise(req: DeleteExerciseRequest):
                     del_where = c.table('exercises').delete()
                     if req.exercise_id:
                         del_where = del_where.eq('id', req.exercise_id)
+                    elif req.course_lesson_id:
+                        del_where = del_where.eq('student_id', req.student_id).eq('course_lesson_id', req.course_lesson_id)
                     else:
                         del_where = del_where.eq('student_id', req.student_id).eq('lesson_id', req.lesson_id)
                     return del_where.execute()
-                execute_supabase_with_retry(_do_del, operation_label=f"delete-exercise:delete({req.student_id[:8]}..,{req.lesson_id[:8]}..)")
+                execute_supabase_with_retry(_do_del, operation_label=f"delete-exercise:delete({req.student_id[:8]}..)")
                 print(f"[DELETE-EXERCISE] Deletado do Supabase")
 
             # 4. Reseta status da student_lessons para unlocked (volta para "Liberada")
-            sl_label = f"delete-exercise:sl-update({req.student_id[:8]}..,{req.lesson_id[:8]}..)"
-            sl_result, used_fb_sl, status_exists_now_sl = _upsert_student_lessons_status_safely(
-                row={
-                    'status': 'unlocked',
-                    'is_locked': False,
-                    'is_completed': False
-                },
-                fallback_row_no_status={
-                    'is_locked': False,
-                    'is_completed': False
-                },
-                label=sl_label,
-                use_update_where={'student_id': req.student_id, 'lesson_id': req.lesson_id}
-            )
-            if used_fb_sl:
-                print(f"[DELETE-EXERCISE] Coluna status nao existe em student_lessons. Resetando campos padroes (fallback). status_exists={status_exists_now_sl}")
-            else:
-                print(f"[DELETE-EXERCISE] student_lessons resetado para unlocked (cache_ok={status_exists_now_sl}): {sl_result.data}")
+            #    Somente quando o exercicio esta ligado a uma aula da BIBLIOTECA (lesson_id).
+            #    Exercicios de "Meus Cursos" (course_lesson_id) nao usam student_lessons.
+            if req.lesson_id:
+                sl_label = f"delete-exercise:sl-update({req.student_id[:8]}..,{req.lesson_id[:8]}..)"
+                sl_result, used_fb_sl, status_exists_now_sl = _upsert_student_lessons_status_safely(
+                    row={
+                        'status': 'unlocked',
+                        'is_locked': False,
+                        'is_completed': False
+                    },
+                    fallback_row_no_status={
+                        'is_locked': False,
+                        'is_completed': False
+                    },
+                    label=sl_label,
+                    use_update_where={'student_id': req.student_id, 'lesson_id': req.lesson_id}
+                )
+                if used_fb_sl:
+                    print(f"[DELETE-EXERCISE] Coluna status nao existe em student_lessons. Resetando campos padroes (fallback). status_exists={status_exists_now_sl}")
+                else:
+                    print(f"[DELETE-EXERCISE] student_lessons resetado para unlocked (cache_ok={status_exists_now_sl}): {sl_result.data}")
 
             return {"deleted": True, "exercise_id": existing.get('id') if existing else None}
         
@@ -1962,6 +2405,23 @@ class ClearChatRequest(BaseModel):
     student_id: str
 
 
+def _r2_key_from_url(url: Optional[str]) -> Optional[str]:
+    """Extrai a chave (key) do objeto no R2 a partir de uma URL pública/endpoint.
+    Retorna None se não for possível identificar. Nunca levanta exceção."""
+    if not url:
+        return None
+    try:
+        if settings.R2_PUBLIC_URL and settings.R2_PUBLIC_URL in url:
+            return url.replace(settings.R2_PUBLIC_URL.rstrip('/') + '/', '')
+        if settings.R2_ENDPOINT_URL and settings.R2_ENDPOINT_URL in url:
+            return url.replace(settings.R2_ENDPOINT_URL.rstrip('/') + '/' + settings.R2_BUCKET_NAME + '/', '')
+        if '.dev/' in url:
+            return url.split('.dev/', 1)[1]
+    except Exception:
+        return None
+    return None
+
+
 @app.delete("/admin/clear-chat")
 async def clear_chat(req: ClearChatRequest):
     try:
@@ -1969,6 +2429,31 @@ async def clear_chat(req: ClearChatRequest):
         import asyncio
         def sync_clear():
             or_filter = f"and(sender_id.eq.{req.teacher_id},receiver_id.eq.{req.student_id}),and(sender_id.eq.{req.student_id},receiver_id.eq.{req.teacher_id})"
+
+            # 1) Lista as mensagens ANTES de apagar (para limpar as mídias do R2).
+            rows: list[dict] = []
+            try:
+                def _list(c: Client):
+                    return c.table('chat_messages').select('id,type,media_url,content').or_(or_filter).limit(5000).execute()
+                listed = execute_supabase_with_retry(_list, operation_label=f"clear-chat:list({req.teacher_id[:8]}..,{req.student_id[:8]}..)")
+                rows = list(listed.data or [])
+            except Exception as le:
+                print(f"[CLEAR-CHAT] warn ao listar mídias: {le}")
+
+            # 2) Apaga os arquivos de mídia do R2 (best-effort).
+            removed_media = 0
+            for m in rows:
+                if m.get('type') in ('audio', 'video', 'image'):
+                    url = m.get('media_url') or m.get('content')
+                    key = _r2_key_from_url(url)
+                    if key and s3_client:
+                        try:
+                            s3_client.delete_object(Bucket=settings.R2_BUCKET_NAME, Key=key)
+                            removed_media += 1
+                        except Exception as s3e:
+                            print(f"[CLEAR-CHAT] warn R2 ({key}): {s3e}")
+
+            # 3) Apaga as linhas do chat.
             def _do(c: Client):
                 return c.table('chat_messages').delete().or_(or_filter).execute()
             result = execute_supabase_with_retry(
@@ -1976,21 +2461,23 @@ async def clear_chat(req: ClearChatRequest):
                 operation_label=f"clear-chat({req.teacher_id[:8]}..,{req.student_id[:8]}..)"
             )
             deleted = len(result.data or [])
-            print(f"[CLEAR-CHAT] {req.teacher_id} <-> {req.student_id}: deletadas {deleted} msgs")
-            return deleted
+            print(f"[CLEAR-CHAT] {req.teacher_id} <-> {req.student_id}: deletadas {deleted} msgs, {removed_media} mídias no R2")
+            return deleted, removed_media
         loop = asyncio.get_running_loop()
-        deleted = await loop.run_in_executor(ThreadPoolExecutor(), sync_clear)
-        return {"status": "success", "deleted_count": deleted}
+        deleted, removed_media = await loop.run_in_executor(ThreadPoolExecutor(), sync_clear)
+        return {"status": "success", "deleted_count": deleted, "removed_media": removed_media}
     except Exception as e:
         print(f"[ERRO CLEAR-CHAT]: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/upload-audio")
 async def upload_audio(
+    http_request: Request,
     sender_id: str = Form(...),
     receiver_id: str = Form(...),
     audio: UploadFile = File(...)
 ):
+    _enforce_self_id(http_request, sender_id)
     file_id = str(uuid.uuid4())
     temp_file = f"audio_{file_id}.webm"
     
@@ -2012,10 +2499,12 @@ async def upload_audio(
 
 @app.post("/upload-chat-file")
 async def upload_chat_file(
+    http_request: Request,
     sender_id: str = Form(...),
     receiver_id: str = Form(...),
     file: UploadFile = File(...)
 ):
+    _enforce_self_id(http_request, sender_id)
     file_id = str(uuid.uuid4())
     temp_file = f"chat_{file_id}_{file.filename}"
     
@@ -2181,10 +2670,6 @@ async def delete_lesson(lesson_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-class LessonUpdate(BaseModel):
-    title: Optional[str] = None
-    description: Optional[str] = None
-
 @app.put("/lessons/{lesson_id}")
 async def update_lesson(lesson_id: str, lesson_data: LessonUpdate):
     try:
@@ -2193,18 +2678,58 @@ async def update_lesson(lesson_id: str, lesson_data: LessonUpdate):
             update_data['title'] = lesson_data.title
         if lesson_data.description is not None:
             update_data['description'] = lesson_data.description
+        if lesson_data.order is not None:
+            update_data['order'] = lesson_data.order
+        if lesson_data.module_id is not None:
+            if str(lesson_data.module_id).strip():
+                update_data['module_id'] = str(lesson_data.module_id).strip()
 
         if not update_data:
             raise HTTPException(status_code=400, detail="Nenhum dado para atualizar")
 
-        def _lesson_upd(c: Client):
-            return c.table('lessons').update(update_data).eq('id', lesson_id).execute()
-        result = execute_supabase_with_retry(_lesson_upd, operation_label=f"update-lesson({lesson_id[:8]}..)")
+        def _lesson_upd(c: Client, d: dict = update_data):
+            return c.table('lessons').update(d).eq('id', lesson_id).execute()
 
-        if not result.data:
+        result = None
+        used_fallback = False
+        try:
+            result = execute_supabase_with_retry(_lesson_upd, operation_label=f"update-lesson({lesson_id[:8]}..)")
+        except Exception as e:
+            msg = str(e)
+            is_order_error = ('order' in msg.lower()) and (
+                'column' in msg.lower()
+                or 'does not exist' in msg.lower()
+                or 'PGRST204' in msg
+            )
+            is_module_error = ('module_id' in msg.lower()) and (
+                'column' in msg.lower()
+                or 'does not exist' in msg.lower()
+                or 'PGRST204' in msg
+            )
+            removed_keys = set()
+            if is_order_error and "order" in update_data:
+                removed_keys.add("order")
+            if is_module_error and "module_id" in update_data:
+                removed_keys.add("module_id")
+            if removed_keys:
+                used_fallback = True
+                fallback_data = {k: v for k, v in update_data.items() if k not in removed_keys}
+                if not fallback_data:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Colunas 'order' e/ou 'module_id' ainda não existem no schema cache. Execute: ALTER TABLE lessons ADD COLUMN IF NOT EXISTS \"order\" INTEGER, ADD COLUMN IF NOT EXISTS module_id TEXT REFERENCES modules(id) ON DELETE SET NULL;"
+                    )
+                result = supabase_admin.table('lessons').update(fallback_data).eq('id', lesson_id).execute()
+            else:
+                raise
+
+        if not result or not result.data:
             raise HTTPException(status_code=404, detail="Aula não encontrada")
 
-        return {"success": True, "lesson": result.data[0], "message": "Aula atualizada com sucesso"}
+        payload = {"success": True, "lesson": result.data[0], "message": "Aula atualizada com sucesso"}
+        if used_fallback:
+            payload["warning"] = "Uma ou mais colunas (order/module_id) ainda não foram detectadas no schema cache do PostgREST. Se persistir, rode a migration SQL e aguarde alguns minutos ou reinicie o backend."
+        return payload
 
     except HTTPException:
         raise
@@ -4273,6 +4798,1141 @@ async def admin_student_repertory_suggestions(student_id: str, limit: Optional[i
         if _is_table_or_relation_missing_error(e):
             return {"success": True, "suggestions": [], "note": "tabelas_nao_existem_aplique_migration"}
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# =====================================================================
+# DESACOPLAMENTO: Course Videos (vídeos de Meus Cursos = ENTIDADE SEPARADA de lessons)
+# =====================================================================
+
+def _build_course_video_public_url(r2_key: str) -> str:
+    if settings.R2_PUBLIC_URL:
+        return settings.R2_PUBLIC_URL.rstrip("/") + "/" + r2_key.lstrip("/")
+    if settings.R2_ENDPOINT_URL:
+        return settings.R2_ENDPOINT_URL.rstrip("/") + "/" + settings.R2_BUCKET_NAME + "/" + r2_key.lstrip("/")
+    return ""
+
+
+@app.post("/upload-avatar")
+async def upload_avatar(
+    teacher_id: str = Form(...),
+    file: UploadFile = File(...)
+):
+    """Upload da foto de perfil do professor para o Cloudflare R2.
+    Substitui a foto anterior (remove o arquivo antigo do R2) e salva a URL em profiles.avatar_url."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    try:
+        if not file or not file.filename:
+            raise HTTPException(status_code=400, detail="Nenhum arquivo enviado")
+        ext = os.path.splitext(file.filename or "avatar.jpg")[1].lower() or ".jpg"
+        if ext not in {".jpg", ".jpeg", ".png", ".webp"}:
+            raise HTTPException(status_code=400, detail="Formato não permitido. Use JPG, PNG ou WEBP.")
+        if not s3_client:
+            raise HTTPException(status_code=500, detail="R2 storage não configurado")
+
+        content = await file.read()
+        if not content:
+            raise HTTPException(status_code=400, detail="Arquivo vazio")
+        if len(content) > 4 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Imagem muito grande (máx. 4MB)")
+
+        # Foto anterior (para remover do R2 depois)
+        old_url = None
+        try:
+            def _get_old(c: Client):
+                return c.table("profiles").select("avatar_url").eq("id", teacher_id).limit(1).execute()
+            r = execute_supabase_with_retry(_get_old, operation_label=f"upload-avatar:get({teacher_id[:8]}..)")
+            row = (r.data or [None])[0]
+            old_url = (row or {}).get("avatar_url")
+        except Exception as ge:
+            print(f"[upload-avatar] WARN get old: {ge}")
+
+        # Upload para o R2
+        r2_key = f"avatars/{teacher_id}-{uuid.uuid4()}{ext}"
+        content_type = "image/jpeg" if ext in {".jpg", ".jpeg"} else ("image/png" if ext == ".png" else "image/webp")
+        loop = asyncio.get_running_loop()
+
+        def _do_upload():
+            s3_client.put_object(Bucket=settings.R2_BUCKET_NAME, Key=r2_key, Body=content, ContentType=content_type)
+
+        await loop.run_in_executor(ThreadPoolExecutor(max_workers=1), _do_upload)
+        new_url = _build_course_video_public_url(r2_key)
+
+        def _upd(c: Client):
+            return c.table("profiles").update({"avatar_url": new_url}).eq("id", teacher_id).execute()
+        execute_supabase_with_retry(_upd, operation_label=f"upload-avatar:update({teacher_id[:8]}..)")
+
+        # Remove a foto antiga do R2 (best-effort)
+        old_key = _r2_key_from_url(old_url)
+        if old_key and old_key != r2_key and s3_client:
+            try:
+                s3_client.delete_object(Bucket=settings.R2_BUCKET_NAME, Key=old_key)
+            except Exception as se:
+                print(f"[upload-avatar] WARN delete old: {se}")
+
+        return {"status": "success", "avatar_url": new_url}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"Erro ao enviar avatar: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/course-videos/upload")
+async def upload_course_video(
+    teacher_id: str = Form(...),
+    student_id: Optional[str] = Form(None),
+    course_id: Optional[str] = Form(None),
+    lesson_id: Optional[str] = Form(None),  # Associacao OPCIONAL com aula da BIBLIOTECA GUIADA
+    course_lesson_id: Optional[str] = Form(None),  # Associacao OPCIONAL com aula PROPRIA do curso
+    title: str = Form(...),
+    description: Optional[str] = Form(""),
+    file: UploadFile = File(...)
+):
+    """Upload de vídeo para Meus Cursos. Cria 1 registro na tabela `course_videos` (SEPARADA de lessons).
+    lesson_id = opcional: associar este vídeo a uma aula da Biblioteca Guiada (FK nullable).
+    course_lesson_id = opcional: associar este vídeo a uma aula PRÓPRIA do curso (FK nullable)."""
+    import shutil as _shutil
+    import tempfile as _tempfile
+    from concurrent.futures import ThreadPoolExecutor
+
+    try:
+        if not file or not file.filename:
+            raise HTTPException(status_code=400, detail="Nenhum arquivo enviado")
+        ext = os.path.splitext(file.filename or "video.mp4")[1].lower() or ".mp4"
+        if ext not in {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}:
+            raise HTTPException(status_code=400, detail="Formato não permitido. Use MP4, MOV, WebM, MKV, AVI.")
+        if not title:
+            raise HTTPException(status_code=400, detail="Título é obrigatório")
+        if not s3_client:
+            raise HTTPException(status_code=500, detail="R2 storage não configurado")
+
+        # 1) Salvar arquivo temporariamente
+        with _tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
+            content = await file.read()
+            tmp.write(content)
+            temp_input = tmp.name
+
+        temp_output = f"output_{int(time.time())}{ext}"
+        temp_output_path = os.path.join(os.path.dirname(temp_input), temp_output)
+
+        # 2) Verifica FFMPEG
+        try:
+            subprocess.run(["ffmpeg", "-version"], capture_output=True, check=True)
+            ffmpeg_ok = True
+        except Exception:
+            ffmpeg_ok = False
+        if not ffmpeg_ok:
+            _shutil.copy2(temp_input, temp_output_path)
+        else:
+            try:
+                subprocess.run(
+                    ["ffmpeg", "-i", temp_input, "-c:v", "libx264", "-crf", "23", "-preset", "fast",
+                     "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-y", temp_output_path],
+                    capture_output=True, check=True
+                )
+            except Exception:
+                _shutil.copy2(temp_input, temp_output_path)
+
+        # 3) Upload para R2 (key = course_videos/)
+        r2_key = f"course_videos/{uuid.uuid4()}{ext}"
+        loop = asyncio.get_running_loop()
+
+        def _do_upload():
+            s3_client.upload_file(temp_output_path, settings.R2_BUCKET_NAME, r2_key)
+            try: os.unlink(temp_input)
+            except Exception: pass
+            try: os.unlink(temp_output_path)
+            except Exception: pass
+
+        await loop.run_in_executor(ThreadPoolExecutor(max_workers=1), _do_upload)
+        video_url = _build_course_video_public_url(r2_key)
+
+        # 4) INSERT em course_videos (SEPARADA — NÃO cria nada em lessons)
+        payload = {
+            "teacher_id": teacher_id,
+            "student_id": student_id,
+            "course_id": course_id,
+            "lesson_id": lesson_id,
+            "title": title,
+            "description": description or "",
+            "video_url": video_url,
+            "r2_key": r2_key,
+        }
+        # course_lesson_id é OPCIONAL e só entra no payload quando informado — assim o
+        # upload continua funcionando mesmo antes da coluna existir no banco.
+        if course_lesson_id:
+            payload["course_lesson_id"] = course_lesson_id
+
+        def _ins_cv(c: Client, p=payload):
+            return c.table("course_videos").insert([p]).select("*").execute()
+
+        result = None
+        try:
+            result = execute_supabase_with_retry(_ins_cv, operation_label=f"course-videos:insert({teacher_id[:8]}..)")
+        except Exception as e:
+            msg = str(e)
+            is_missing = _is_table_or_relation_missing_error(msg, "course_videos") or (
+                "course_videos" in msg.lower() and (
+                    "does not exist" in msg.lower()
+                    or "relation" in msg.lower()
+                    or "column" in msg.lower()
+                    or "PGRST" in msg
+                )
+            )
+            if not is_missing:
+                # Tenta limpar arquivo do R2 antes de falhar
+                try:
+                    def _del():
+                        s3_client.delete_object(Bucket=settings.R2_BUCKET_NAME, Key=r2_key)
+                    loop.run_in_executor(ThreadPoolExecutor(max_workers=1), _del)
+                except Exception: pass
+                raise
+            # Fallback: tabela não existe ainda (migração não aplicada).
+            # Retorna sucesso com warning, para não quebrar a UX do professor.
+            fallback_id = str(uuid.uuid4())
+            return {
+                "success": True,
+                "warning": (
+                    "Tabela 'course_videos' ainda não existe no banco. Vídeo foi enviado para o R2 com sucesso, "
+                    "mas o registro não foi salvo no banco. Aplique a migration SQL: "
+                    "CREATE TABLE IF NOT EXISTS public.course_videos (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "
+                    "teacher_id TEXT NOT NULL, student_id TEXT, course_id TEXT, "
+                    "lesson_id UUID REFERENCES public.lessons(id) ON DELETE SET NULL, "
+                    "course_lesson_id UUID, "
+                    "title TEXT NOT NULL, description TEXT DEFAULT '', video_url TEXT, r2_key TEXT, "
+                    "created_at TIMESTAMPTZ DEFAULT NOW());"
+                ),
+                "data": {
+                    "id": fallback_id,
+                    **{k: v for k, v in payload.items()},
+                    "created_at": datetime.now(timezone.utc).isoformat()
+                }
+            }
+
+        if not result or not result.data:
+            raise HTTPException(status_code=500, detail="Falha ao salvar course_video")
+        return {"success": True, "data": result.data[0]}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        import traceback
+        print(f"[upload-course-video] ERRO: {type(e).__name__}: {str(e)[:500]}")
+        print(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+def _fetch_legacy_course_videos(course_id: str) -> list[dict]:
+    """MIGRAÇÃO DE LEITURA (híbrida): recupera vídeos enviados ANTES da dissociação.
+
+    Esses vídeos estão em `lessons.video_url` (entidade da Biblioteca Guiada) e nunca
+    foram copiados para `course_videos`. São retornados no MESMO formato de CourseVideoRow
+    com `is_legacy=True` para o professor conseguir vê-los/gerenciá-los em Meus Cursos.
+    Nunca levanta exceção — devolve [] em qualquer falha.
+    """
+    try:
+        # 1) módulos do instrumento/curso
+        def _mods(c: Client):
+            return c.table("modules").select("id").eq("instrument_id", course_id).limit(500).execute()
+        mods_res = execute_supabase_with_retry(_mods, operation_label=f"course-videos:legacy-mods({course_id[:8]}..)")
+        module_ids = [m["id"] for m in (mods_res.data or []) if m.get("id")]
+        if not module_ids:
+            return []
+
+        # 2) aulas desses módulos que TÊM vídeo
+        def _lsns(c: Client):
+            return (c.table("lessons")
+                    .select("id,title,description,video_url,module_id,order")
+                    .in_("module_id", module_ids)
+                    .not_.is_("video_url", "null")
+                    .order("order")
+                    .limit(500).execute())
+        lsn_res = execute_supabase_with_retry(_lsns, operation_label=f"course-videos:legacy-lessons({course_id[:8]}..)")
+
+        out: list[dict] = []
+        for row in (lsn_res.data or []):
+            if not row.get("video_url"):
+                continue
+            out.append({
+                "id": row.get("id"),
+                "teacher_id": None,
+                "student_id": None,
+                "course_id": course_id,
+                "lesson_id": row.get("id"),
+                "course_lesson_id": None,
+                "title": row.get("title") or "Aula",
+                "description": row.get("description") or "",
+                "video_url": row.get("video_url"),
+                "r2_key": None,
+                "created_at": None,
+                "is_legacy": True,
+            })
+        return out
+    except Exception as e:
+        print(f"[course-videos:legacy] ignorado: {(str(e) or '')[:200]}")
+        return []
+
+
+@app.get("/course-videos")
+async def list_course_videos(
+    teacher_id: Optional[str] = None,
+    student_id: Optional[str] = None,
+    course_id: Optional[str] = None,
+    lesson_id: Optional[str] = None,
+    course_lesson_id: Optional[str] = None,
+    include_legacy: bool = True,
+):
+    """Lista course_videos com filtros opcionais. SEMPRE filtra por pelo menos 1 (teacher/student/course/lesson).
+    NUNCA levanta 500 — em caso de erro (cache schema, tabela nova, coluna faltante etc), retorna lista vazia + warning.
+
+    include_legacy=True (padrão): também devolve vídeos ANTIGOS que ainda vivem em `lessons.video_url`
+    (enviados antes da dissociação Biblioteca x Meus Cursos), marcados com is_legacy=True."""
+    try:
+        t_id = str(teacher_id).strip() if teacher_id else None
+        s_id = str(student_id).strip() if student_id else None
+        c_id = str(course_id).strip() if course_id else None
+        l_id = str(lesson_id).strip() if lesson_id else None
+        cl_id = str(course_lesson_id).strip() if course_lesson_id else None
+        if not any([t_id, s_id, c_id, l_id, cl_id]):
+            raise HTTPException(status_code=400, detail="Informe ao menos 1 filtro: teacher_id / student_id / course_id / lesson_id")
+
+        rows: list[dict] = []
+        warning = None
+        try:
+            def _sel(c: Client):
+                q = c.table("course_videos").select("*").order("created_at", desc=True)
+                if t_id: q = q.eq("teacher_id", t_id)
+                if s_id: q = q.eq("student_id", s_id)
+                if c_id: q = q.eq("course_id", c_id)
+                if l_id: q = q.eq("lesson_id", l_id)
+                if cl_id: q = q.eq("course_lesson_id", cl_id)
+                return q.limit(500).execute()
+
+            result = execute_supabase_with_retry(_sel, operation_label="course-videos:list")
+            rows = list(result.data or [])
+        except Exception as e:
+            # QUALQUER erro (tabela não existe / schema cache PGRST204 / RLS / coluna faltando)
+            # retorna vazio com warning para não crashar a tela Meus Cursos.
+            warning = (str(e) or "")[:300]
+            print(f"[course-videos:list] fallback sem crash: {warning}")
+            rows = []
+
+        # MIGRAÇÃO DE LEITURA: junta os vídeos legados (lessons.video_url) quando o
+        # professor está olhando um curso específico. Sem isso, vídeos antigos somem da UI.
+        if include_legacy and c_id:
+            legacy = _fetch_legacy_course_videos(c_id)
+            existing_ids = {str(r.get("id")) for r in rows}
+            # Evita duplicar: se já existe um course_video apontando para essa mesma aula da
+            # Biblioteca (lesson_id), o legado correspondente é ignorado.
+            existing_lesson_ids = {str(r.get("lesson_id")) for r in rows if r.get("lesson_id")}
+            for lg in legacy:
+                if str(lg.get("id")) in existing_lesson_ids:
+                    continue
+                if str(lg.get("id")) not in existing_ids:
+                    rows.append(lg)
+
+        # ordena: novos primeiro, legados (sem created_at) no fim
+        rows.sort(key=lambda r: (0 if not r.get("is_legacy") else 1, str(r.get("created_at") or "")))
+
+        payload = {"success": True, "data": rows}
+        if warning:
+            payload["warning"] = warning
+        return payload
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        import traceback
+        print(f"[course-videos:list] OUTER fallback: {type(e).__name__}: {str(e)[:300]}")
+        print(traceback.format_exc())
+        return {
+            "success": True,
+            "data": [],
+            "warning": str(e)[:300],
+            "note": "fallback_safe"
+        }
+
+
+@app.delete("/course-videos/{cv_id}")
+async def delete_course_video(cv_id: str):
+    """Apaga APENAS o course_video + arquivo R2. NUNCA toca na tabela lessons (Biblioteca Guiada)."""
+    import traceback as _tb
+    from concurrent.futures import ThreadPoolExecutor
+
+    try:
+        existing = None
+        try:
+            def _get(c: Client):
+                return c.table("course_videos").select("*").eq("id", cv_id).limit(1).execute()
+            r = execute_supabase_with_retry(_get, operation_label=f"course-videos:get({cv_id[:8]}..)")
+            existing = (r.data or [None])[0]
+        except Exception as _e:
+            if _is_table_or_relation_missing_error(_e, "course_videos"):
+                return {"success": True, "note": "tabela_nao_existe_registro_inexistente"}
+            raise
+
+        if not existing:
+            raise HTTPException(status_code=404, detail="Course video não encontrado")
+
+        # 1) DELETE da tabela (apenas course_videos — NÃO apaga NADA de lessons!)
+        try:
+            def _del(c: Client):
+                return c.table("course_videos").delete().eq("id", cv_id).execute()
+            execute_supabase_with_retry(_del, operation_label=f"course-videos:delete({cv_id[:8]}..)")
+        except Exception:
+            # fallback
+            supabase_admin.table("course_videos").delete().eq("id", cv_id).execute()
+
+        # 2) DELETE arquivo R2 (best-effort)
+        r2_key = existing.get("r2_key")
+        if r2_key and s3_client:
+            try:
+                loop = asyncio.get_running_loop()
+                def _s3_del(key=r2_key):
+                    s3_client.delete_object(Bucket=settings.R2_BUCKET_NAME, Key=key)
+                loop.run_in_executor(ThreadPoolExecutor(max_workers=1), _s3_del)
+            except Exception as _s3e:
+                print(f"[course-videos:delete] warn R2: {_s3e}")
+
+        return {"success": True}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"[delete-course-video] ERRO: {type(e).__name__}: {str(e)[:500]}")
+        print(_tb.format_exc())
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class RemoveLessonVideoRequest(BaseModel):
+    lesson_id: str
+
+
+@app.post("/library/lesson/remove-video")
+async def remove_lesson_video(payload: RemoveLessonVideoRequest):
+    """Remove APENAS o vídeo de uma aula da Biblioteca Guiada — MANTÉM a aula.
+
+    Faz: lessons.video_url = NULL + apaga o arquivo no R2.
+    Serve para limpar os vídeos 'LEGADO' que aparecem em Meus Cursos sem perder a aula."""
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime as _dt, timezone as _tz
+    lesson_id = str(payload.lesson_id or "").strip()
+    if not lesson_id:
+        raise HTTPException(status_code=400, detail="lesson_id é obrigatório")
+    try:
+        # 1) Lê a URL atual do vídeo
+        def _get(c: Client):
+            return c.table("lessons").select("id,video_url").eq("id", lesson_id).limit(1).execute()
+        r = execute_supabase_with_retry(_get, operation_label=f"lesson:remove-video:get({lesson_id[:8]}..)")
+        row = (r.data or [None])[0]
+        if not row:
+            raise HTTPException(status_code=404, detail="Aula não encontrada")
+        video_url = row.get("video_url")
+
+        # 2) Limpa a referência no banco (mantém a aula intacta)
+        try:
+            def _upd(c: Client):
+                return c.table("lessons").update({"video_url": None, "updated_at": _dt.now(_tz.utc).isoformat()}).eq("id", lesson_id).execute()
+            execute_supabase_with_retry(_upd, operation_label=f"lesson:remove-video:upd({lesson_id[:8]}..)")
+        except Exception:
+            # Fallback: sem updated_at (coluna pode não existir)
+            def _upd2(c: Client):
+                return c.table("lessons").update({"video_url": None}).eq("id", lesson_id).execute()
+            execute_supabase_with_retry(_upd2, operation_label=f"lesson:remove-video:upd2({lesson_id[:8]}..)")
+
+        # 3) Apaga o arquivo no R2 (best-effort)
+        key = _r2_key_from_url(video_url)
+        if key and s3_client:
+            try:
+                loop = asyncio.get_running_loop()
+                def _s3_del(k=key):
+                    s3_client.delete_object(Bucket=settings.R2_BUCKET_NAME, Key=k)
+                loop.run_in_executor(ThreadPoolExecutor(max_workers=1), _s3_del)
+            except Exception as _s3e:
+                print(f"[lesson:remove-video] warn R2: {_s3e}")
+
+        return {"success": True, "removed": bool(video_url)}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"[lesson:remove-video] ERRO: {type(e).__name__}: {str(e)[:400]}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/course-videos/import-legacy")
+async def import_legacy_course_video(lesson_id: str, teacher_id: str, course_id: str):
+    """Cria uma cópia independente de um vídeo legado para Meus Cursos.
+
+    Mantém lesson_id apenas para deduplicar o legado na leitura. Excluir a cópia remove
+    somente a row course_videos; o registro lessons e o objeto original no R2 permanecem.
+    """
+    try:
+        legacy_rows = _fetch_legacy_course_videos(course_id)
+        legacy = next((row for row in legacy_rows if str(row.get("id")) == str(lesson_id)), None)
+        if not legacy:
+            raise HTTPException(status_code=404, detail="Vídeo legado não encontrado neste curso.")
+
+        def _find(c: Client):
+            return (c.table("course_videos").select("*")
+                    .eq("course_id", course_id).eq("lesson_id", lesson_id)
+                    .limit(1).execute())
+        existing = execute_supabase_with_retry(_find, operation_label="course-videos:import-legacy:find")
+        if existing.data:
+            return {"success": True, "data": existing.data[0], "already_imported": True}
+
+        payload = {
+            "teacher_id": teacher_id,
+            "course_id": course_id,
+            "lesson_id": lesson_id,
+            "title": legacy.get("title") or "Vídeo importado",
+            "description": legacy.get("description") or "",
+            "video_url": legacy.get("video_url"),
+            "r2_key": None,
+        }
+        def _insert(c: Client):
+            return c.table("course_videos").insert([payload]).select("*").execute()
+        result = execute_supabase_with_retry(_insert, operation_label="course-videos:import-legacy:insert")
+        if not result.data:
+            raise HTTPException(status_code=500, detail="Não foi possível criar a cópia independente.")
+        return {"success": True, "data": result.data[0]}
+    except HTTPException:
+        raise
+    except Exception as e:
+        msg = str(e)
+        if _is_table_or_relation_missing_error(e, "course_videos"):
+            raise HTTPException(status_code=503, detail="A tabela course_videos não existe. Rode a migration SQL de course_videos no Supabase.")
+        raise HTTPException(status_code=500, detail=msg)
+
+
+# =====================================================================
+# DRAG AND DROP — Reordenação em lote + Mover aulas entre módulos
+# =====================================================================
+
+@app.post("/modules/reorder")
+async def reorder_modules(req: ReorderModulesRequest):
+    """Reordena N módulos de um instrumento de 1 vez. Recebe lista de ids orderada (0 = primeira posição)."""
+    if not req.instrument_id or not req.module_ids:
+        raise HTTPException(status_code=400, detail="instrument_id e module_ids são obrigatórios")
+    try:
+        updates = []
+        for pos_zero, mid in enumerate(req.module_ids):
+            updates.append({"id": mid, "order": pos_zero + 1})
+
+        def _apply(c: Client):
+            results = []
+            for u in updates:
+                r = c.table("modules").update({"order": u["order"]}).eq("id", u["id"]).execute()
+                results.append(r)
+            return results
+
+        used_fallback = False
+        try:
+            execute_supabase_with_retry(_apply, operation_label=f"modules:reorder(instrument={req.instrument_id[:8]}..)")
+        except Exception as e:
+            msg = str(e)
+            is_order_missing = ("order" in msg.lower()) and (
+                "column" in msg.lower() or "does not exist" in msg.lower() or "PGRST" in msg
+            )
+            if is_order_missing:
+                used_fallback = True
+                for u in updates:
+                    try:
+                        clean = {k: v for k, v in u.items() if k != "order"}
+                        if clean:
+                            supabase_admin.table("modules").update(clean).eq("id", u["id"]).execute()
+                    except Exception:
+                        pass
+            else:
+                raise
+
+        return {
+            "success": True,
+            "updated": len(updates),
+            "warning": "Coluna 'modules.order' não detectada no schema cache — ordem não foi salva permanentemente. Rode a migration SQL: ALTER TABLE modules ADD COLUMN IF NOT EXISTS \"order\" INTEGER DEFAULT 0;" if used_fallback else None,
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        import traceback
+        print(f"[modules:reorder] ERRO: {type(e).__name__}: {str(e)[:500]}")
+        print(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/lessons/reorder")
+async def reorder_lessons(req: ReorderLessonsRequest):
+    """Reordena N aulas dentro de um módulo de 1 vez. Lista de ids = ordem desejada."""
+    if not req.module_id or not req.lesson_ids:
+        raise HTTPException(status_code=400, detail="module_id e lesson_ids são obrigatórios")
+    try:
+        updates = []
+        for pos_zero, lid in enumerate(req.lesson_ids):
+            updates.append({"id": lid, "order": pos_zero + 1})
+
+        def _apply(c: Client):
+            for u in updates:
+                c.table("lessons").update({"order": u["order"]}).eq("id", u["id"]).execute()
+            return True
+
+        used_fallback = False
+        try:
+            execute_supabase_with_retry(_apply, operation_label=f"lessons:reorder(module={req.module_id[:8]}..)")
+        except Exception as e:
+            msg = str(e)
+            is_order_missing = ("order" in msg.lower()) and (
+                "column" in msg.lower() or "does not exist" in msg.lower() or "PGRST" in msg
+            )
+            if is_order_missing:
+                used_fallback = True
+            else:
+                raise
+
+        return {
+            "success": True,
+            "updated": len(updates),
+            "warning": "Coluna 'lessons.order' não detectada — ordem não foi salva permanentemente." if used_fallback else None,
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        import traceback
+        print(f"[lessons:reorder] ERRO: {type(e).__name__}: {str(e)[:500]}")
+        print(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/lessons/move")
+async def move_lesson_between_modules(req: MoveLessonRequest):
+    """Move 1 aula de um módulo para outro (atualiza module_id e recalcula order em ambos os módulos)."""
+    if not req.lesson_id or not req.target_module_id:
+        raise HTTPException(status_code=400, detail="lesson_id e target_module_id são obrigatórios")
+    from concurrent.futures import ThreadPoolExecutor
+    try:
+        loop = asyncio.get_running_loop()
+
+        def _sync():
+            # 1) Busca a aula (obtém módulo de origem)
+            old_res = supabase_admin.table("lessons").select("id, module_id, order").eq("id", req.lesson_id).limit(1).execute()
+            if not old_res.data:
+                return {"status": 404, "msg": "Aula não encontrada"}
+            old_row = old_res.data[0]
+            old_mod = old_row.get("module_id")
+            if old_mod == req.target_module_id:
+                # Mesmo módulo = nada a mover
+                return {"status": 200, "moved": False, "reason": "same_module"}
+
+            # 2) Busca max_order no módulo ALVO
+            tgt_res = supabase_admin.table("lessons").select("order").eq("module_id", req.target_module_id).order("order", desc=True).limit(1).execute()
+            if req.target_index is not None and req.target_index >= 0:
+                new_order = req.target_index + 1
+            else:
+                new_order = (tgt_res.data[0]["order"] + 1) if (tgt_res and tgt_res.data) else 1
+
+            # 3) UPDATE da aula: MÓDULO + ORDEM
+            try:
+                supabase_admin.table("lessons").update({
+                    "module_id": req.target_module_id,
+                    "order": new_order
+                }).eq("id", req.lesson_id).execute()
+            except Exception as _ue:
+                msg = str(_ue)
+                is_col_err = (("module_id" in msg.lower() or "order" in msg.lower()) and (
+                    "column" in msg.lower() or "does not exist" in msg.lower() or "PGRST" in msg
+                ))
+                if is_col_err:
+                    return {"status": 400, "warning": "Coluna 'module_id' e/ou 'order' em lessons não detectada no schema cache. Aplique a migration SQL: ALTER TABLE lessons ADD COLUMN IF NOT EXISTS module_id TEXT REFERENCES modules(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS \"order\" INTEGER DEFAULT 0;"}
+                raise
+
+            # 4) Reordena módulo de ORIGEM (para não deixar buracos)
+            if old_mod:
+                old_lessons_res = supabase_admin.table("lessons").select("id, order").eq("module_id", old_mod).order("order", desc=False).execute()
+                old_lessons = sorted(old_lessons_res.data or [], key=lambda x: (x.get("order") or 9999999))
+                for idx, ll in enumerate(old_lessons):
+                    try:
+                        supabase_admin.table("lessons").update({"order": idx + 1}).eq("id", ll.get("id")).execute()
+                    except Exception:
+                        pass
+
+            # 5) Reordena módulo ALVO (garante continuidade se target_index especificado)
+            tgt_lessons_res = supabase_admin.table("lessons").select("id, order").eq("module_id", req.target_module_id).order("order", desc=False).execute()
+            tgt_lessons = sorted(tgt_lessons_res.data or [], key=lambda x: (x.get("order") or 9999999))
+            for idx, ll in enumerate(tgt_lessons):
+                try:
+                    supabase_admin.table("lessons").update({"order": idx + 1}).eq("id", ll.get("id")).execute()
+                except Exception:
+                    pass
+
+            return {"status": 200, "moved": True, "old_module": old_mod, "new_order_in_target": new_order}
+
+        result = await loop.run_in_executor(ThreadPoolExecutor(max_workers=1), _sync)
+
+        if result["status"] == 404:
+            raise HTTPException(status_code=404, detail=result["msg"])
+        if result["status"] == 400:
+            raise HTTPException(status_code=400, detail=result["warning"])
+
+        return {"success": True, **{k: v for k, v in result.items() if k != "status"}}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        import traceback
+        print(f"[lessons:move] ERRO: {type(e).__name__}: {str(e)[:500]}")
+        print(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ---------- course_modules ----------
+# Módulos PRÓPRIOS de Meus Cursos. NÃO compartilham com Biblioteca Guiada (modules/lessons).
+
+@app.get("/course-modules")
+async def list_course_modules(course_id: Optional[str] = None):
+    if not course_id:
+        return {"success": True, "data": []}
+    try:
+        def _sel(c: Client):
+            return (c.table("course_modules")
+                    .select("*")
+                    .eq("course_id", str(course_id).strip())
+                    .order("order")
+                    .order("created_at")
+                    .limit(500).execute())
+        result = execute_supabase_with_retry(_sel, operation_label="course-modules:list")
+        return {"success": True, "data": result.data or []}
+    except Exception as e:
+        warn = (str(e) or "")[:300]
+        print(f"[course-modules:list] fallback sem crash: {warn}")
+        return {"success": True, "data": [], "warning": warn}
+
+
+@app.post("/course-modules")
+async def create_course_module(payload: CourseModuleCreate):
+    cid = str(payload.course_id).strip()
+    if not cid or not str(payload.title or "").strip():
+        raise HTTPException(status_code=400, detail="course_id e title são obrigatórios")
+    try:
+        loop = asyncio.get_running_loop()
+        def _sync():
+            if payload.order is None:
+                # descobrir próximo order do curso
+                try:
+                    def _max(c: Client):
+                        return c.table("course_modules").select("order").eq("course_id", cid).order("order", desc=True).limit(1).execute()
+                    res = execute_supabase_with_retry(_max, operation_label="course-modules:max-order")
+                    next_order = int((res.data or [{}])[0].get("order") or 0) + 1 if res and res.data else 1
+                except Exception:
+                    next_order = 1
+            else:
+                next_order = int(payload.order)
+            row = {
+                "course_id": cid,
+                "title": str(payload.title).strip(),
+                "description": str(payload.description or "").strip(),
+                "order": next_order,
+            }
+            def _ins(c: Client, values=row):
+                return c.table("course_modules").insert([values]).select("*").execute()
+            try:
+                ins = execute_supabase_with_retry(_ins, operation_label="course-modules:create")
+            except Exception as insert_error:
+                insert_msg = str(insert_error).lower()
+                order_missing = "order" in insert_msg and any(token in insert_msg for token in ("column", "pgrst", "schema cache", "does not exist"))
+                if not order_missing:
+                    raise
+                # Compatibilidade temporária com tabela criada sem a coluna de ordenação.
+                fallback_row = {key: value for key, value in row.items() if key != "order"}
+                ins = execute_supabase_with_retry(
+                    lambda c: c.table("course_modules").insert([fallback_row]).select("*").execute(),
+                    operation_label="course-modules:create:fallback-without-order",
+                )
+            if not ins or not ins.data:
+                raise HTTPException(
+                    status_code=500,
+                    detail="O Supabase não retornou o módulo criado. Verifique as permissões/RLS e a resposta do INSERT em course_modules.",
+                )
+            return ins.data[0]
+
+        from concurrent.futures import ThreadPoolExecutor
+        data = await loop.run_in_executor(ThreadPoolExecutor(max_workers=1), _sync)
+        return {"success": True, "data": data}
+    except HTTPException:
+        raise
+    except Exception as e:
+        msg = str(e)
+        low = msg.lower()
+        if _is_table_or_relation_missing_error(e, "course_modules"):
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "A tabela course_modules ainda não existe no Supabase. Rode: "
+                    "CREATE TABLE IF NOT EXISTS public.course_modules (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "
+                    "course_id TEXT NOT NULL, title TEXT NOT NULL, description TEXT DEFAULT '', "
+                    '"order" INTEGER DEFAULT 0, created_at TIMESTAMPTZ DEFAULT NOW());'
+                ),
+            )
+        if "course_modules" in low and ("order" in low or "column" in low or "pgrst" in low):
+            raise HTTPException(
+                status_code=503,
+                detail='Schema de course_modules desatualizado. Confirme a coluna "order" INTEGER DEFAULT 0 e atualize o schema cache do Supabase.',
+            )
+        print(f"[course-modules:create] ERRO: {type(e).__name__}: {msg[:500]}")
+        raise HTTPException(status_code=500, detail=msg or "Erro desconhecido ao inserir em course_modules")
+
+
+@app.put("/course-modules/{cm_id}")
+async def update_course_module(cm_id: str, payload: CourseModuleUpdate):
+    data = {}
+    if payload.title is not None:
+        v = str(payload.title).strip()
+        if v: data["title"] = v
+    if payload.description is not None:
+        data["description"] = str(payload.description or "").strip()
+    if payload.order is not None:
+        data["order"] = int(payload.order)
+    if not data:
+        raise HTTPException(status_code=400, detail="Nada para atualizar")
+    try:
+        def _upd(c: Client):
+            return c.table("course_modules").update(data).eq("id", cm_id).execute()
+        res = execute_supabase_with_retry(_upd, operation_label=f"course-modules:update({cm_id[:8]}..)")
+        if not res or not res.data:
+            raise HTTPException(status_code=404, detail="course_module não encontrado")
+        return {"success": True, "data": res.data[0]}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/course-modules/{cm_id}")
+async def delete_course_module(cm_id: str):
+    try:
+        def _del(c: Client):
+            return c.table("course_modules").delete().eq("id", cm_id).execute()
+        execute_supabase_with_retry(_del, operation_label=f"course-modules:delete({cm_id[:8]}..)")
+        return {"success": True}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ---------- course_lessons ----------
+# Aulas PRÓPRIAS de Meus Cursos (título + descrição exibidos ao aluno).
+# Podem (opcionalmente) apontar para uma aula da Biblioteca Guiada via library_lesson_id.
+
+@app.get("/course-lessons")
+async def list_course_lessons(course_id: Optional[str] = None, module_id: Optional[str] = None):
+    if not course_id and not module_id:
+        return {"success": True, "data": []}
+    try:
+        def _sel(c: Client):
+            q = c.table("course_lessons").select("*")
+            if course_id:
+                q = q.eq("course_id", str(course_id).strip())
+            if module_id:
+                q = q.eq("module_id", str(module_id).strip())
+            return q.order("order").limit(1000).execute()
+        result = execute_supabase_with_retry(_sel, operation_label="course-lessons:list")
+        return {"success": True, "data": result.data or []}
+    except Exception as e:
+        warn = (str(e) or "")[:300]
+        print(f"[course-lessons:list] fallback sem crash: {warn}")
+        return {"success": True, "data": [], "warning": warn}
+
+
+@app.post("/course-lessons")
+async def create_course_lesson(payload: CourseLessonCreate):
+    cid = str(payload.course_id or "").strip()
+    mid = str(payload.module_id or "").strip()
+    title = str(payload.title or "").strip()
+    if not cid or not mid or not title:
+        raise HTTPException(status_code=400, detail="course_id, module_id e title são obrigatórios")
+    try:
+        def _sync():
+            if payload.order is None:
+                try:
+                    def _max(c: Client):
+                        return (c.table("course_lessons").select("order")
+                                .eq("module_id", mid).order("order", desc=True).limit(1).execute())
+                    res = execute_supabase_with_retry(_max, operation_label="course-lessons:max-order")
+                    next_order = int((res.data or [{}])[0].get("order") or 0) + 1 if (res and res.data) else 1
+                except Exception:
+                    next_order = 1
+            else:
+                next_order = int(payload.order)
+
+            row = {
+                "course_id": cid,
+                "module_id": mid,
+                "title": title,
+                "description": str(payload.description or "").strip(),
+                "order": next_order,
+            }
+            if payload.library_lesson_id:
+                row["library_lesson_id"] = str(payload.library_lesson_id).strip()
+
+            def _ins(c: Client, r=row):
+                return c.table("course_lessons").insert([r]).select("*").execute()
+            ins = execute_supabase_with_retry(_ins, operation_label="course-lessons:create")
+            if not ins or not ins.data:
+                raise HTTPException(status_code=500, detail="Falha ao inserir course_lesson")
+            return ins.data[0]
+
+        loop = asyncio.get_running_loop()
+        from concurrent.futures import ThreadPoolExecutor
+        data = await loop.run_in_executor(ThreadPoolExecutor(max_workers=1), _sync)
+        return {"success": True, "data": data}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.put("/course-lessons/{cl_id}")
+async def update_course_lesson(cl_id: str, payload: CourseLessonUpdate):
+    data = {}
+    if payload.title is not None:
+        v = str(payload.title).strip()
+        if v: data["title"] = v
+    if payload.description is not None:
+        data["description"] = str(payload.description or "").strip()
+    if payload.order is not None:
+        data["order"] = int(payload.order)
+    if payload.module_id is not None:
+        data["module_id"] = str(payload.module_id).strip()
+    if payload.library_lesson_id is not None:
+        data["library_lesson_id"] = str(payload.library_lesson_id).strip() or None
+    if not data:
+        raise HTTPException(status_code=400, detail="Nada para atualizar")
+    try:
+        def _upd(c: Client):
+            return c.table("course_lessons").update(data).eq("id", cl_id).execute()
+        res = execute_supabase_with_retry(_upd, operation_label=f"course-lessons:update({cl_id[:8]}..)")
+        if not res or not res.data:
+            raise HTTPException(status_code=404, detail="course_lesson não encontrado")
+        return {"success": True, "data": res.data[0]}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/course-lessons/{cl_id}")
+async def delete_course_lesson(cl_id: str):
+    """Apaga APENAS a aula PRÓPRIA do curso. NUNCA toca em lessons (Biblioteca Guiada)."""
+    try:
+        def _del(c: Client):
+            return c.table("course_lessons").delete().eq("id", cl_id).execute()
+        execute_supabase_with_retry(_del, operation_label=f"course-lessons:delete({cl_id[:8]}..)")
+        return {"success": True}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/course-videos/access")
+async def list_course_video_access(
+    student_id: Optional[str] = None,
+    course_id: Optional[str] = None,
+):
+    """Lista a liberação por aluno dos vídeos de Meus Cursos.
+
+    Retorna [{course_video_id, is_released}] para o aluno informado. Se course_id
+    for informado, filtra apenas os vídeos daquele curso (instrumento).
+    NUNCA levanta 500 — em qualquer falha devolve lista vazia + warning.
+    """
+    if not student_id:
+        return {"success": True, "data": []}
+    s_id = str(student_id).strip()
+    try:
+        def _sel(c: Client):
+            q = c.table("student_course_video_access").select("course_video_id,is_released,updated_at").eq("student_id", s_id)
+            return q.limit(2000).execute()
+        result = execute_supabase_with_retry(_sel, operation_label="course-videos:access-list")
+        rows = list(result.data or [])
+        return {"success": True, "data": rows}
+    except Exception as e:
+        warn = (str(e) or "")[:300]
+        print(f"[course-videos:access-list] fallback sem crash: {warn}")
+        return {
+            "success": True,
+            "data": [],
+            "warning": warn,
+            "note": (
+                "Se a tabela ainda não existe, aplique a migration: "
+                "CREATE TABLE IF NOT EXISTS public.student_course_video_access ("
+                "id UUID PRIMARY KEY DEFAULT gen_random_uuid(), student_id TEXT NOT NULL, "
+                "course_video_id UUID REFERENCES public.course_videos(id) ON DELETE CASCADE, "
+                "is_released BOOLEAN DEFAULT FALSE, updated_at TIMESTAMPTZ DEFAULT NOW(), "
+                "UNIQUE (student_id, course_video_id));"
+            ),
+        }
+
+
+@app.post("/course-videos/release")
+async def release_course_videos(payload: CourseVideoReleaseRequest):
+    """Libera/bloqueia 1+ vídeos de Meus Cursos para UM aluno (upsert em lote).
+
+    Body: { student_id, items: [{ course_video_id, is_released }] }
+    """
+    s_id = str(payload.student_id or "").strip()
+    if not s_id:
+        raise HTTPException(status_code=400, detail="student_id é obrigatório")
+    items = [it for it in (payload.items or []) if it and str(it.course_video_id or "").strip()]
+    if not items:
+        raise HTTPException(status_code=400, detail="Informe ao menos 1 course_video_id")
+
+    rows = [{
+        "student_id": s_id,
+        "course_video_id": str(it.course_video_id).strip(),
+        "is_released": bool(it.is_released),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    } for it in items]
+
+    try:
+        def _upsert(c: Client):
+            return (c.table("student_course_video_access")
+                    .upsert(rows, on_conflict="student_id,course_video_id")
+                    .execute())
+        res = execute_supabase_with_retry(_upsert, operation_label="course-videos:release")
+        return {"success": True, "data": res.data or rows}
+    except HTTPException:
+        raise
+    except Exception as e:
+        warn = str(e)[:400]
+        print(f"[course-videos:release] ERRO: {warn}")
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"{warn} | Verifique se a tabela student_course_video_access existe e tem GRANT "
+                "para service_role (migration SQL)."
+            ),
+        )
+
+
+class CourseExerciseStatusRequest(BaseModel):
+    student_id: str
+    exercise_id: Optional[str] = None
+    course_lesson_id: Optional[str] = None
+    lesson_id: Optional[str] = None
+    status: Optional[str] = None  # 'approved' | 'rejected' | 'submitted'
+    feedback: Optional[str] = None
+
+
+@app.post("/course-exercises/status")
+async def set_course_exercise_status(payload: CourseExerciseStatusRequest):
+    """Aprova/Reprova (ou reabre) E/OU salva o feedback de UM exercício do aluno.
+
+    Body: { student_id, exercise_id | course_lesson_id | lesson_id, status?, feedback? }
+    Atualiza a MESMA linha de exercises — não cria duplicadas. O feedback fica preso ao
+    exercício (coluna exercises.feedback) e aparece para o aluno ao lado do vídeo.
+    """
+    s_id = str(payload.student_id or "").strip()
+    if not s_id:
+        raise HTTPException(status_code=400, detail="student_id é obrigatório")
+    ex_id = str(payload.exercise_id or "").strip() or None
+    cl_id = str(payload.course_lesson_id or "").strip() or None
+    lsn_id = str(payload.lesson_id or "").strip() or None
+
+    update: dict = {}
+    new_status = str(payload.status or "").strip().lower()
+    if new_status:
+        if new_status not in ("approved", "rejected", "submitted"):
+            raise HTTPException(status_code=400, detail="status inválido (use approved, rejected ou submitted)")
+        update["status"] = new_status
+        if new_status in ("approved", "rejected"):
+            update["reviewed_at"] = datetime.now(timezone.utc).isoformat()
+    if payload.feedback is not None:
+        update["feedback"] = str(payload.feedback).strip()
+
+    if not update:
+        raise HTTPException(status_code=400, detail="Informe status e/ou feedback")
+    if not ex_id and not cl_id and not lsn_id:
+        raise HTTPException(status_code=400, detail="Informe exercise_id, course_lesson_id ou lesson_id")
+
+    try:
+        def _update(c: Client):
+            q = c.table("exercises").update(update)
+            if ex_id:
+                q = q.eq("id", ex_id)
+            elif cl_id:
+                q = q.eq("student_id", s_id).eq("course_lesson_id", cl_id)
+            else:
+                q = q.eq("student_id", s_id).eq("lesson_id", lsn_id)
+            return q.execute()
+        res = execute_supabase_with_retry(_update, operation_label="course-exercises:status")
+        updated = res.data or []
+        if not updated:
+            raise HTTPException(status_code=404, detail="Nenhum exercício encontrado para atualizar. Peça o envio do aluno novamente.")
+        return {"success": True, "data": updated}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e)[:400])
+
+
+@app.get("/students/{student_id}/history")
+async def get_student_history(student_id: str):
+    """Linha do tempo de envios/aprovações do aluno (exercícios + status + feedback + datas).
+
+    Usado pelo professor (qualquer aluno) e pelo próprio aluno (só o seu id).
+    """
+    s_id = str(student_id or "").strip()
+    if not s_id:
+        raise HTTPException(status_code=400, detail="student_id é obrigatório")
+    try:
+        def _sel(c: Client):
+            return (c.table("exercises").select("*")
+                    .eq("student_id", s_id)
+                    .order("created_at", desc=True)
+                    .limit(500).execute())
+        res = execute_supabase_with_retry(_sel, operation_label="students:history")
+        rows = list(res.data or [])
+
+        course_lesson_ids = sorted({str(r.get("course_lesson_id")) for r in rows if r.get("course_lesson_id")})
+        lesson_ids = sorted({str(r.get("lesson_id")) for r in rows if r.get("lesson_id")})
+
+        cl_titles: dict = {}
+        if course_lesson_ids:
+            def _cl(c: Client):
+                return c.table("course_lessons").select("id,title").in_("id", course_lesson_ids).execute()
+            cl_res = execute_supabase_with_retry(_cl, operation_label="students:history:cl")
+            cl_titles = {str(r.get("id")): r.get("title") for r in (cl_res.data or [])}
+
+        l_titles: dict = {}
+        if lesson_ids:
+            def _l(c: Client):
+                return c.table("lessons").select("id,title").in_("id", lesson_ids).execute()
+            l_res = execute_supabase_with_retry(_l, operation_label="students:history:l")
+            l_titles = {str(r.get("id")): r.get("title") for r in (l_res.data or [])}
+
+        out = []
+        for r in rows:
+            title = cl_titles.get(str(r.get("course_lesson_id"))) if r.get("course_lesson_id") else None
+            if not title and r.get("lesson_id"):
+                title = l_titles.get(str(r.get("lesson_id")))
+            out.append({
+                "id": r.get("id"),
+                "title": title or "Aula",
+                "status": (r.get("status") or "submitted"),
+                "feedback": r.get("feedback"),
+                "video_url": r.get("video_url"),
+                "submitted_at": r.get("created_at"),
+                "reviewed_at": r.get("reviewed_at"),
+            })
+        return {"success": True, "data": out}
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"[students:history] falha: {str(e)[:300]}")
+        return {"success": True, "data": [], "warning": str(e)[:300]}
 
 
 if __name__ == "__main__":

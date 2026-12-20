@@ -24,6 +24,7 @@ import {
   ChevronDown,
   ChevronUp,
   ChevronLeft,
+  ChevronRight,
   X,
   Loader2,
   Eye,
@@ -40,6 +41,11 @@ import {
   BookA,
   Layers3,
   Music4,
+  Download,
+  HelpCircle,
+  Volume2,
+  Vibrate,
+  Info,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { API_BASE_URL, apiFetch, apiAlert, getApiBearerToken } from "@/lib/api";
@@ -66,12 +72,53 @@ import {
   type ExerciseRow,
 } from "@/lib/lessonStatus";
 
+type InstrumentRow = {
+  id: string;
+  name: string;
+  emoji?: string;
+  missing?: boolean;
+  modules_count?: number;
+  lessons_count?: number;
+  is_fixed?: boolean;
+};
+
+type ModuleRow = {
+  id: string;
+  instrument_id: string;
+  title: string;
+  description?: string | null;
+  long_description?: string | null;
+  objectives?: string | null;
+  estimated_hours?: number | null;
+  difficulty?: "beginner" | "intermediate" | "advanced" | string | null;
+  order?: number;
+  lessons?: LessonRow[];
+};
+
+type LessonRow = {
+  id: string;
+  module_id: string;
+  title: string;
+  description?: string | null;
+  long_description?: string | null;
+  objectives?: string | null;
+  difficulty?: "beginner" | "intermediate" | "advanced" | string;
+  sheet_pdf_url?: string | null;
+  sheet_pdf_name?: string | null;
+  backing_track_url?: string | null;
+  backing_track_name?: string | null;
+  video_url?: string | null;
+  order?: number;
+};
+
 interface Student {
   id: string;
   full_name: string;
   avatar_url?: string;
   instruments: string[];
   phone?: string | null;
+  notes?: string | null;
+  created_at?: string | null;
   unread_count: number;
   progress: number; // 0 to 100
 }
@@ -127,6 +174,69 @@ interface CourseVideo {
   exercises_count: number;
 }
 
+interface CourseVideoRow {
+  id: string;
+  teacher_id?: string | null;
+  student_id?: string | null;
+  course_id?: string | null;
+  lesson_id?: string | null;
+  course_lesson_id?: string | null;
+  title: string;
+  description?: string | null;
+  video_url?: string | null;
+  thumbnail_url?: string | null;
+  created_at?: string | null;
+  lesson?: { id: string; title: string; module?: { title: string } } | null;
+  /** true = vídeo enviado ANTES da dissociação, ainda vivendo em lessons.video_url */
+  is_legacy?: boolean;
+}
+
+/** Aula PRÓPRIA do curso (Meus Cursos) — título/descrição exibidos ao aluno. */
+interface CourseLessonRow {
+  id: string;
+  course_id: string;
+  module_id: string;
+  title: string;
+  description?: string | null;
+  order?: number | null;
+  library_lesson_id?: string | null;
+}
+
+/** ==== Meus Cursos no detalhe do aluno (aba Módulos) ====
+ * Estrutura montada pelo professor (course_modules > course_lessons > course_videos)
+ * com a liberação por aluno (student_course_video_access) por vídeo. */
+interface StudentCourseVideoLite {
+  id: string;
+  title: string;
+  video_url?: string | null;
+  is_released: boolean;
+}
+interface StudentCourseLessonLite {
+  id: string;
+  title: string;
+  videos: StudentCourseVideoLite[];
+  exercise_id?: string | null;
+  exercise_status?: string | null;
+  exercise_feedback?: string | null;
+  exercise_video_url?: string | null;
+  exercise_thumbnail_url?: string | null;
+  has_exercise: boolean;
+}
+interface StudentCourseModuleLite {
+  id: string;
+  title: string;
+  lessons: StudentCourseLessonLite[];
+}
+interface StudentHistoryItem {
+  id: string;
+  title: string;
+  status: string;
+  feedback?: string | null;
+  video_url?: string | null;
+  submitted_at?: string | null;
+  reviewed_at?: string | null;
+}
+
 export default function TeacherDashboard() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'biblioteca' | 'biblioteca_musical' | 'cursos' | 'alunos' | 'config'>('dashboard');
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
@@ -135,10 +245,32 @@ export default function TeacherDashboard() {
   const [students, setStudents] = useState<Student[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
   const [courseVideos, setCourseVideos] = useState<CourseVideo[]>([]);
+  const [courseVideosList, setCourseVideosList] = useState<CourseVideoRow[]>([]);
+  const [selectedCourseForUpload, setSelectedCourseForUpload] = useState<string | null>(null);
+  const [selectedStudentForUpload, setSelectedStudentForUpload] = useState<string | null>(null);
+  const [uploadAssocInstrumentId, setUploadAssocInstrumentId] = useState<string | null>(null);
+  const [uploadAssocModuleId, setUploadAssocModuleId] = useState<string | null>(null);
+  const [uploadAssocLessonId, setUploadAssocLessonId] = useState<string | null>(null);
+  // Aula PRÓPRIA do curso (course_lessons) à qual o vídeo será vinculado (opcional).
+  const [uploadAssocCourseLessonId, setUploadAssocCourseLessonId] = useState<string | null>(null);
+  // Filtro da listagem de vídeos por aula própria do curso.
+  const [videoFilterLessonId, setVideoFilterLessonId] = useState<string | null>(null);
+  const [uploadAssocInstruments, setUploadAssocInstruments] = useState<InstrumentRow[]>([]);
+  const [uploadAssocModules, setUploadAssocModules] = useState<ModuleRow[]>([]);
+  const [uploadAssocLessons, setUploadAssocLessons] = useState<LessonRow[]>([]);
+  const [deletingCourseVideo, setDeletingCourseVideo] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [modules, setModules] = useState<Module[]>([]);
   const [allModules, setAllModules] = useState<Module[]>([]);
+  // ==== Meus Cursos no detalhe do aluno (aba Módulos do professor) ====
+  const [studentCourseTree, setStudentCourseTree] = useState<StudentCourseModuleLite[]>([]);
+  const [studentCourseOpenModules, setStudentCourseOpenModules] = useState<string[]>([]);
+  // Rascunho de feedback (só texto) por aula de "Meus Cursos"
+  const [courseFeedbackDrafts, setCourseFeedbackDrafts] = useState<Record<string, string>>({});
+  const [savingCourseFeedbackId, setSavingCourseFeedbackId] = useState<string | null>(null);
+  const [courseFeedbackSavedId, setCourseFeedbackSavedId] = useState<string | null>(null);
+  const [viewStudentSubmission, setViewStudentSubmission] = useState<{ title: string; video_url: string | null } | null>(null);
   const [chatInput, setChatInput] = useState<string>("");
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null);
@@ -173,6 +305,7 @@ export default function TeacherDashboard() {
   const [approvingLesson, setApprovingLesson] = useState(false);
   const exerciseTeacherVideoRef = useRef<HTMLVideoElement>(null);
   const [openMessageMenuId, setOpenMessageMenuId] = useState<string | null>(null);
+  const [messageMenuPos, setMessageMenuPos] = useState<{ top: number; right: number } | null>(null);
   const messageMenuRef = useRef<HTMLDivElement>(null);
   const [clearingChat, setClearingChat] = useState(false);
   const [activeStudentsCount, setActiveStudentsCount] = useState(0);
@@ -184,6 +317,7 @@ export default function TeacherDashboard() {
     const handleClick = (evt: MouseEvent) => {
       if (messageMenuRef.current && !messageMenuRef.current.contains(evt.target as Node)) {
         setOpenMessageMenuId(null);
+        setMessageMenuPos(null);
       }
     };
     document.addEventListener('mousedown', handleClick);
@@ -235,6 +369,13 @@ export default function TeacherDashboard() {
   const [editStudentName, setEditStudentName] = useState("");
   const [editSelectedInstruments, setEditSelectedInstruments] = useState<string[]>([]);
   const [editStudentPhone, setEditStudentPhone] = useState("");
+  const [editStudentUsername, setEditStudentUsername] = useState("");
+  const [editStudentUsernameOriginal, setEditStudentUsernameOriginal] = useState("");
+  const [editStudentPassword, setEditStudentPassword] = useState("");
+  const [editStudentNotes, setEditStudentNotes] = useState("");
+  const [editStudentCreatedAt, setEditStudentCreatedAt] = useState<string | null>(null);
+  const [showEditPassword, setShowEditPassword] = useState(false);
+  const [loadingCredentials, setLoadingCredentials] = useState(false);
   
   // Upload Video Form State
   const [videoTitle, setVideoTitle] = useState("");
@@ -244,6 +385,13 @@ export default function TeacherDashboard() {
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [courseModules, setCourseModules] = useState<Module[]>([]);
+  // Aulas PRÓPRIAS do curso (Meus Cursos) — independentes da Biblioteca Guiada.
+  const [courseLessons, setCourseLessons] = useState<CourseLessonRow[]>([]);
+  const [showAddCourseLessonModal, setShowAddCourseLessonModal] = useState(false);
+  const [courseLessonModuleId, setCourseLessonModuleId] = useState<string>("");
+  const [courseLessonTitle, setCourseLessonTitle] = useState("");
+  const [courseLessonDescription, setCourseLessonDescription] = useState("");
+  const [expandedCourseModuleId, setExpandedCourseModuleId] = useState<string | null>(null);
 
   // Add/Edit Course Form State
   const [courseName, setCourseName] = useState("");
@@ -264,46 +412,25 @@ export default function TeacherDashboard() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [theme, setTheme] = useState("dark");
-  const [themeLoaded, setThemeLoaded] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
+  const [accountUsername, setAccountUsername] = useState("");
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [notifSound, setNotifSound] = useState(true);
+  const [notifVibrate, setNotifVibrate] = useState(true);
 
-  // Load theme from localStorage on mount
+  // Preferências de notificação (som/vibração) — persistidas localmente
   useEffect(() => {
-    const savedTheme = localStorage.getItem("app_theme") || "dark";
-    setTheme(savedTheme);
-    setThemeLoaded(true);
+    try {
+      setNotifSound(localStorage.getItem("notif_sound") !== "0");
+      setNotifVibrate(localStorage.getItem("notif_vibrate") !== "0");
+    } catch {}
   }, []);
 
-  // Apply theme on mount and when theme changes
-  useEffect(() => {
-    if (!themeLoaded) return;
-    localStorage.setItem("app_theme", theme);
-
-    // Set CSS variables that are actually used in globals.css
-    if (theme === "light") {
-      document.documentElement.style.setProperty('--background', '#ffffff');
-      document.documentElement.style.setProperty('--foreground', '#000000');
-      document.documentElement.style.setProperty('--surface', '#f0f0f0');
-      document.documentElement.style.setProperty('--text-secondary', '#666666');
-    } else if (theme === "neon") {
-      document.documentElement.style.setProperty('--background', '#0a0a0a');
-      document.documentElement.style.setProperty('--foreground', '#ffffff');
-      document.documentElement.style.setProperty('--surface', '#1a1a2e');
-      document.documentElement.style.setProperty('--text-secondary', '#8888ff');
-    } else {
-      // Dark default
-      document.documentElement.style.setProperty('--background', '#0A0A0A');
-      document.documentElement.style.setProperty('--foreground', '#ffffff');
-      document.documentElement.style.setProperty('--surface', '#1A1A1A');
-      document.documentElement.style.setProperty('--text-secondary', '#888888');
-    }
-  }, [theme, themeLoaded]);
 
   // Student Lessons View State (colocado DEPOIS de teacherProfile pois usa em array deps
   const [selectedStudentInstrument, setSelectedStudentInstrument] = useState<string | null>(null);
-  const [studentLessonsSubTab, setStudentLessonsSubTab] = useState<'modules' | 'prontuario' | 'treinos'>('modules');
+  const [studentLessonsSubTab, setStudentLessonsSubTab] = useState<'modules' | 'prontuario' | 'treinos' | 'historico'>('modules');
 
   // ============================================================
   // FASE 2 - Prontuário / Acompanhamento por Instrumento
@@ -465,6 +592,47 @@ export default function TeacherDashboard() {
 
   useEffect(() => {
     if (!selectedStudent) { setPracticeLogs([]); practiceLogsLastFetchRef.current = ''; return; }
+  }, [selectedStudent?.id]);
+
+  // ============================================================
+  // HISTÓRICO DO ALUNO (linha do tempo de envios/aprovações)
+  // ============================================================
+  const [studentHistory, setStudentHistory] = useState<StudentHistoryItem[]>([]);
+  const [studentHistoryLoading, setStudentHistoryLoading] = useState(false);
+  const studentHistoryLastFetchRef = useRef<string>('');
+
+  const fetchStudentHistory = useCallback(async (student: any, force = false) => {
+    if (!student) { setStudentHistory([]); studentHistoryLastFetchRef.current = ''; return; }
+    const cacheKey = `${student.id}`;
+    if (!force && studentHistoryLastFetchRef.current === cacheKey && studentHistory.length > 0) return;
+    studentHistoryLastFetchRef.current = cacheKey;
+    setStudentHistoryLoading(true);
+    try {
+      const res = await apiFetch(`/students/${encodeURIComponent(student.id)}/history`, { method: 'GET' }, { prefix: 'Erro ao carregar histórico', throwOnError: false });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setStudentHistory(Array.isArray(data?.data) ? data.data : []);
+      } else {
+        setStudentHistory([]);
+      }
+    } catch (e) {
+      console.warn('[history] fetch falhou:', e);
+      setStudentHistory([]);
+    } finally {
+      if (studentHistoryLastFetchRef.current === cacheKey) setStudentHistoryLoading(false);
+    }
+  }, [studentHistory.length]);
+
+  useEffect(() => {
+    if (!selectedStudent) return;
+    if (studentLessonsSubTab === 'historico' || studentHistory.length > 0) {
+      void fetchStudentHistory(selectedStudent, studentLessonsSubTab === 'historico');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedStudent?.id, studentLessonsSubTab]);
+
+  useEffect(() => {
+    if (!selectedStudent) { setStudentHistory([]); studentHistoryLastFetchRef.current = ''; return; }
   }, [selectedStudent?.id]);
 
   const practiceStatsTeacher = (() => {
@@ -842,6 +1010,7 @@ export default function TeacherDashboard() {
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
         setTeacherId(user.id);
+        setAccountUsername((user.email || "").split("@")[0]);
         // Fetch teacher profile
         const { data: profile } = await supabase
           .from('profiles')
@@ -1021,53 +1190,295 @@ export default function TeacherDashboard() {
   };
 
   const fetchCourseVideos = async (courseId: string) => {
-    // Use real data from courseModules
-    const videos: CourseVideo[] = [];
-    courseModules.forEach(module => {
-      (module.lessons || []).forEach(lesson => {
-        videos.push({
-          id: lesson.id,
-          title: lesson.title,
-          module: module.title,
-          thumbnail: 'https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=400', // Placeholder thumbnail
+    try {
+      const params = new URLSearchParams();
+      if (teacherId) params.append('teacher_id', teacherId);
+      if (courseId) params.append('course_id', courseId);
+      if (selectedStudent?.id) params.append('student_id', selectedStudent.id);
+
+      const res = await apiFetch(
+        `/course-videos?${params.toString()}`,
+        { method: 'GET' },
+        { throwOnError: false, prefix: 'Erro ao buscar vídeos do curso' }
+      );
+      if (res && res.ok) {
+        const data = await res.json().catch(() => ({} as any));
+        // O backend devolve SEMPRE { success, data: [...] } (array puro aceito por segurança).
+        const list: CourseVideoRow[] = Array.isArray(data?.data)
+          ? data.data
+          : (Array.isArray(data?.course_videos) ? data.course_videos : (Array.isArray(data) ? data : []));
+        setCourseVideosList(list);
+        const legacy: CourseVideo[] = list.map((cv) => ({
+          id: cv.id,
+          title: cv.title,
+          module: cv.lesson?.module?.title || cv.lesson?.title || 'Geral',
+          thumbnail: cv.thumbnail_url || 'https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=400',
           views: 0,
-          exercises_count: 0
-        });
-      });
-    });
-    setCourseVideos(videos);
+          exercises_count: 0,
+        }));
+        setCourseVideos(legacy);
+      } else {
+        setCourseVideosList([]);
+        setCourseVideos([]);
+      }
+    } catch (e) {
+      console.warn('[fetchCourseVideos] falhou:', e);
+      setCourseVideosList([]);
+      setCourseVideos([]);
+    }
+  };
+
+  const loadUploadAssocInstruments = useCallback(async () => {
+    try {
+      const res = await apiFetch(
+        `/instruments`,
+        { method: 'GET' },
+        { throwOnError: false, prefix: 'Erro ao buscar instrumentos' }
+      );
+      if (res && res.ok) {
+        const data = await res.json().catch(() => ({} as any));
+        const arr: InstrumentRow[] = Array.isArray(data?.instruments) ? data.instruments : (Array.isArray(data) ? data : []);
+        if (arr.length === 0) {
+          const { data: sbData } = await supabase.from('instruments').select('*').order('name');
+          setUploadAssocInstruments((sbData || []) as InstrumentRow[]);
+        } else {
+          setUploadAssocInstruments(arr);
+        }
+      } else {
+        const { data: sbData } = await supabase.from('instruments').select('*').order('name');
+        setUploadAssocInstruments((sbData || []) as InstrumentRow[]);
+      }
+    } catch (e) {
+      console.warn('[loadUploadAssocInstruments] falhou:', e);
+      const { data: sbData } = await supabase.from('instruments').select('*').order('name');
+      setUploadAssocInstruments((sbData || []) as InstrumentRow[]);
+    }
+  }, []);
+
+  const loadUploadAssocModules = useCallback(async (instrumentId: string) => {
+    if (!instrumentId) { setUploadAssocModules([]); return; }
+    try {
+      const res = await apiFetch(
+        `/modules?instrument_id=${encodeURIComponent(instrumentId)}`,
+        { method: 'GET' },
+        { throwOnError: false, prefix: 'Erro ao buscar módulos' }
+      );
+      if (res && res.ok) {
+        const data = await res.json().catch(() => ({} as any));
+        const arr: ModuleRow[] = Array.isArray(data?.modules) ? data.modules : (Array.isArray(data) ? data : []);
+        if (arr.length === 0) {
+          const { data: sbData } = await supabase.from('modules').select('*').eq('instrument_id', instrumentId).order('order');
+          setUploadAssocModules((sbData || []) as ModuleRow[]);
+        } else {
+          setUploadAssocModules(arr);
+        }
+      } else {
+        const { data: sbData } = await supabase.from('modules').select('*').eq('instrument_id', instrumentId).order('order');
+        setUploadAssocModules((sbData || []) as ModuleRow[]);
+      }
+    } catch (e) {
+      console.warn('[loadUploadAssocModules] falhou:', e);
+      const { data: sbData } = await supabase.from('modules').select('*').eq('instrument_id', instrumentId).order('order');
+      setUploadAssocModules((sbData || []) as ModuleRow[]);
+    }
+  }, []);
+
+  const loadUploadAssocLessons = useCallback(async (moduleId: string) => {
+    if (!moduleId) { setUploadAssocLessons([]); return; }
+    try {
+      const { data: sbData, error } = await supabase
+        .from('lessons')
+        .select('*')
+        .eq('module_id', moduleId)
+        .order('order');
+      if (error) throw error;
+      setUploadAssocLessons((sbData || []) as LessonRow[]);
+    } catch (e) {
+      console.warn('[loadUploadAssocLessons] falhou:', e);
+      setUploadAssocLessons([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (showUploadModal && uploadAssocInstruments.length === 0) {
+      loadUploadAssocInstruments();
+    }
+  }, [showUploadModal, uploadAssocInstruments.length, loadUploadAssocInstruments]);
+
+  useEffect(() => {
+    setUploadAssocModuleId(null);
+    setUploadAssocLessonId(null);
+    setUploadAssocLessons([]);
+    if (uploadAssocInstrumentId) {
+      loadUploadAssocModules(uploadAssocInstrumentId);
+    } else {
+      setUploadAssocModules([]);
+    }
+  }, [uploadAssocInstrumentId, loadUploadAssocModules]);
+
+  useEffect(() => {
+    setUploadAssocLessonId(null);
+    if (uploadAssocModuleId) {
+      loadUploadAssocLessons(uploadAssocModuleId);
+    } else {
+      setUploadAssocLessons([]);
+    }
+  }, [uploadAssocModuleId, loadUploadAssocLessons]);
+
+  const resetUploadAssoc = () => {
+    setUploadAssocInstrumentId(null);
+    setUploadAssocModuleId(null);
+    setUploadAssocLessonId(null);
+    setUploadAssocCourseLessonId(null);
+    setUploadAssocModules([]);
+    setUploadAssocLessons([]);
   };
 
   useEffect(() => {
     console.log('useEffect selectedCourse changed:', selectedCourse);
     if (selectedCourse) {
+      // Ao trocar de curso, limpa filtros/expansões que apontavam para o curso anterior.
+      // Sem isso, um filtro de aula antiga continua ativo e a lista de vídeos fica vazia.
+      setVideoFilterLessonId(null);
+      setExpandedCourseModuleId(null);
+      setUploadAssocCourseLessonId(null);
       fetchCourseVideos(selectedCourse.id);
       fetchCourseModules(selectedCourse.id);
+      fetchCourseLessons(selectedCourse.id);
     }
   }, [selectedCourse]);
 
   const fetchCourseModules = async (courseId: string) => {
     try {
-      const { data, error } = await supabase
-        .from('modules')
-        .select('*, lessons(*)')
-        .eq('instrument_id', courseId)
-        .order('order', { ascending: true });
-      
-      if (error) throw error;
-      
-      console.log('fetchCourseModules data:', data);
-      
+      const res = await apiFetch(`/course-modules?course_id=${encodeURIComponent(courseId)}`, {
+        method: 'GET',
+      }, {
+        jsonBody: false,
+        bearer: true,
+        throwOnError: false,
+        prefix: 'Erro ao buscar módulos do curso',
+      });
+      const body = res && res.ok ? await res.json().catch(() => ({} as any)) : {};
+      const data = Array.isArray(body?.data) ? body.data : [];
+      console.log('fetchCourseModules (course_modules SEPARADO):', data);
       setCourseModules((data || []).map((m: any) => ({ 
         id: m.id, 
         title: m.title, 
-        description: m.description, 
-        instrument_id: m.instrument_id, 
-        order: m.order, 
-        lessons: m.lessons || [] 
+        description: m.description || '', 
+        instrument_id: courseId, 
+        order: typeof m.order === 'number' ? m.order : 0, 
+        lessons: (m as any).lessons || [] 
       })));
-    } catch (error) {
-      console.error('Error fetching modules:', error);
+    } catch (error: any) {
+      console.error('Error fetching course_modules:', error);
+      setCourseModules([]);
+    }
+  };
+
+  /** Busca as AULAS PRÓPRIAS do curso (course_lessons) — independentes da Biblioteca Guiada. */
+  const fetchCourseLessons = async (courseId: string) => {
+    try {
+      const res = await apiFetch(`/course-lessons?course_id=${encodeURIComponent(courseId)}`, {
+        method: 'GET',
+      }, {
+        jsonBody: false,
+        bearer: true,
+        throwOnError: false,
+        prefix: 'Erro ao buscar aulas do curso',
+      });
+      const body = res && res.ok ? await res.json().catch(() => ({} as any)) : {};
+      setCourseLessons(Array.isArray(body?.data) ? body.data : []);
+    } catch (error: any) {
+      console.error('Error fetching course_lessons:', error);
+      setCourseLessons([]);
+    }
+  };
+
+  const handleAddCourseLesson = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const courseId = selectedCourse?.id;
+    if (!courseId) {
+      alert('Selecione um curso antes de adicionar uma aula.');
+      return;
+    }
+    if (!courseLessonModuleId) {
+      alert('Selecione o módulo do curso onde a aula vai ficar.');
+      return;
+    }
+    if (!courseLessonTitle.trim()) {
+      alert('Informe o título da aula.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await apiFetch('/course-lessons', {
+        method: 'POST',
+        body: {
+          course_id: courseId,
+          module_id: courseLessonModuleId,
+          title: courseLessonTitle.trim(),
+          description: courseLessonDescription.trim(),
+        },
+      }, {
+        jsonBody: true,
+        bearer: true,
+        throwOnError: false,
+        prefix: 'Erro ao criar aula do curso',
+      });
+      const body = res && res.ok ? await res.json().catch(() => ({} as any)) : {};
+      if (!res || !res.ok || !body?.success) {
+        const msg = body?.detail || body?.message || body?.error || 'Erro ao criar aula';
+        alert('Erro: ' + String(msg));
+        return;
+      }
+      setShowAddCourseLessonModal(false);
+      setCourseLessonTitle("");
+      setCourseLessonDescription("");
+      const keepModule = courseLessonModuleId;
+      setCourseLessonModuleId("");
+      await fetchCourseLessons(courseId);
+      setExpandedCourseModuleId(keepModule);
+    } catch (err: any) {
+      console.error('Erro ao criar aula do curso:', err);
+      alert('Erro ao criar aula: ' + (err?.message || err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDeleteCourseLesson = async (lesson: CourseLessonRow) => {
+    if (!window.confirm(`Apagar a aula "${lesson.title}" deste curso?`)) return;
+    try {
+      await apiFetch(`/course-lessons/${encodeURIComponent(lesson.id)}`, {
+        method: 'DELETE',
+      }, {
+        jsonBody: false, bearer: true, throwOnError: false, prefix: 'Erro ao apagar aula do curso',
+      });
+      if (selectedCourse?.id) await fetchCourseLessons(selectedCourse.id);
+    } catch (err) {
+      console.error('Erro ao apagar aula do curso:', err);
+    }
+  };
+
+  const handleDeleteCourseModule = async (module: Module) => {
+    const lessonsCount = courseLessons.filter(l => l.module_id === module.id).length;
+    const msg = lessonsCount > 0
+      ? `Apagar o módulo "${module.title}" e suas ${lessonsCount} aula(s) deste curso?\n\n(Nada na Biblioteca Guiada será afetado.)`
+      : `Apagar o módulo "${module.title}" deste curso?`;
+    if (!window.confirm(msg)) return;
+    try {
+      await apiFetch(`/course-modules/${encodeURIComponent(module.id)}`, {
+        method: 'DELETE',
+      }, {
+        jsonBody: false, bearer: true, throwOnError: false, prefix: 'Erro ao apagar módulo do curso',
+      });
+      const cid = selectedCourse?.id || editingCourse?.id;
+      if (cid) {
+        await fetchCourseModules(cid);
+        await fetchCourseLessons(cid);
+      }
+    } catch (err) {
+      console.error('Erro ao apagar módulo do curso:', err);
     }
   };
 
@@ -1110,7 +1521,8 @@ export default function TeacherDashboard() {
             (newMsg.sender_id === teacherId && newMsg.receiver_id === studentUserId) ||
             (newMsg.sender_id === studentUserId && newMsg.receiver_id === teacherId)
           ) {
-            setMessages(prev => [...prev, newMsg]);
+            // Evita DUPLICATA (ex.: eco do próprio envio otimista — dedup por id)
+            setMessages(prev => prev.some(m => m.id === newMsg.id) ? prev : [...prev, newMsg]);
           }
         })
         .subscribe();
@@ -1194,6 +1606,18 @@ export default function TeacherDashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedStudentInstrument, selectedStudent, teacherId, courses]);
 
+  // ==== Aba Módulos do aluno: carrega Meus Cursos (course_modules/lessons/videos) ====
+  useEffect(() => {
+    if (studentLessonsSubTab !== 'modules') return;
+    if (selectedStudent?.id && selectedStudentInstrument) {
+      setStudentCourseOpenModules([]);
+      void fetchStudentCourseTree(selectedStudent.id, selectedStudentInstrument);
+    } else {
+      setStudentCourseTree([]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedStudent?.id, selectedStudentInstrument, studentLessonsSubTab, courses]);
+
   // Auto-scroll to bottom when messages change
   useEffect(() => {
     console.log("Auto-scrolling to bottom, scrollRef:", scrollRef.current);
@@ -1258,12 +1682,26 @@ export default function TeacherDashboard() {
     
     if (data) {
       // Mocking unread and progress for now, will integrate later
-      const studentsWithData = data.map(s => ({
-        ...s,
-        instruments: s.instruments || ((s.instrument || '') ? [s.instrument] : ['Guitarra']),
-        unread_count: Math.floor(Math.random() * 5),
-        progress: Math.floor(Math.random() * 100)
-      }));
+      const studentsWithData = data.map(s => {
+        const rawInstruments = Array.isArray(s.instruments)
+          ? s.instruments
+          : String(s.instrument || '').split(',');
+        const seen = new Set<string>();
+        const instruments = rawInstruments
+          .map((value: unknown) => String(value || '').trim())
+          .filter((name: string) => {
+            const key = name.toLocaleLowerCase('pt-BR');
+            if (!name || seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+        return {
+          ...s,
+          instruments,
+          unread_count: Math.floor(Math.random() * 5),
+          progress: Math.floor(Math.random() * 100)
+        };
+      });
       setStudents(studentsWithData);
     }
   };
@@ -1326,15 +1764,25 @@ export default function TeacherDashboard() {
         type: 'text' as const
       };
 
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from('chat_messages')
-        .insert(messageData);
+        .insert(messageData)
+        .select('*')
+        .single();
 
       if (error) {
         // Rollback optimistic update on error
         setMessages(prev => prev.filter(m => m.id !== tempId));
         throw error;
       }
+
+      // Substitui a mensagem otimista pela real (sem duplicar)
+      setMessages(prev => {
+        const withoutTemp = prev.filter(m => m.id !== tempId);
+        return (data && withoutTemp.some(m => m.id === (data as any).id))
+          ? withoutTemp
+          : [...withoutTemp, (data as any)];
+      });
     } catch (err) {
       console.error("Erro ao enviar mensagem:", err);
       alert("Erro ao enviar mensagem: " + (err as Error).message);
@@ -1622,33 +2070,152 @@ export default function TeacherDashboard() {
     }
   };
 
-  const toggleLessonLock = async (lessonId: string, currentLocked: boolean) => {
-    if (!selectedStudent) return;
-    markLocalMutation(selectedStudent.id, lessonId);
+  /** ==== Aba Módulos do aluno: carrega Meus Cursos (course_modules > course_lessons > course_videos)
+   *  + liberação por aluno (student_course_video_access) + envios do aluno (exercises.course_lesson_id). */
+  const fetchStudentCourseTree = async (studentId: string, instrumentName?: string) => {
     try {
-      const response = await apiFetch('/admin/toggle-lesson-lock', {
+      const course = courses.find(c => (c.name || '').toLowerCase() === (instrumentName || '').toLowerCase());
+      if (!course) {
+        setStudentCourseTree([]);
+        return;
+      }
+      const cid = course.id;
+      const [modsRes, lessonsRes, videosRes, accRes] = await Promise.all([
+        apiFetch(`/course-modules?course_id=${encodeURIComponent(cid)}`, { method: 'GET' }, { bearer: true, jsonBody: false, throwOnError: false }),
+        apiFetch(`/course-lessons?course_id=${encodeURIComponent(cid)}`, { method: 'GET' }, { bearer: true, jsonBody: false, throwOnError: false }),
+        apiFetch(`/course-videos?course_id=${encodeURIComponent(cid)}&include_legacy=false`, { method: 'GET' }, { bearer: true, jsonBody: false, throwOnError: false }),
+        apiFetch(`/course-videos/access?student_id=${encodeURIComponent(studentId)}&course_id=${encodeURIComponent(cid)}`, { method: 'GET' }, { bearer: true, jsonBody: false, throwOnError: false }),
+      ]);
+      const { data: exData } = await supabase.from('exercises').select('*').eq('student_id', studentId);
+      const allExercises: any[] = exData || [];
+
+      const modsBody = modsRes && modsRes.ok ? await modsRes.json().catch(() => ({})) : {};
+      const lessonsBody = lessonsRes && lessonsRes.ok ? await lessonsRes.json().catch(() => ({})) : {};
+      const videosBody = videosRes && videosRes.ok ? await videosRes.json().catch(() => ({})) : {};
+      const accBody = accRes && accRes.ok ? await accRes.json().catch(() => ({})) : {};
+      const mods: any[] = Array.isArray(modsBody?.data) ? modsBody.data : [];
+      const lsns: any[] = Array.isArray(lessonsBody?.data) ? lessonsBody.data : [];
+      const vids: any[] = Array.isArray(videosBody?.data) ? videosBody.data : [];
+      const accRows: any[] = Array.isArray(accBody?.data) ? accBody.data : [];
+
+      const releasedSet = new Set<string>();
+      for (const r of accRows) {
+        if (r?.course_video_id && r.is_released) releasedSet.add(String(r.course_video_id));
+      }
+
+      const tree: StudentCourseModuleLite[] = (mods || [])
+        .sort((a: any, b: any) => (a.order ?? 0) - (b.order ?? 0))
+        .map((mod: any) => ({
+          id: mod.id,
+          title: mod.title,
+          lessons: (lsns || [])
+            .filter((l: any) => l.module_id === mod.id)
+            .sort((a: any, b: any) => (a.order ?? 0) - (b.order ?? 0))
+            .map((lesson: any) => {
+              const videos: StudentCourseVideoLite[] = vids
+                .filter((v: any) => v.course_lesson_id === lesson.id && !v.is_legacy && v.video_url)
+                .map((v: any) => ({
+                  id: v.id,
+                  title: v.title,
+                  video_url: v.video_url,
+                  is_released: releasedSet.has(String(v.id)),
+                }));
+              const exercise = allExercises.find((e: any) => e.course_lesson_id === lesson.id);
+              return {
+                id: lesson.id,
+                title: lesson.title,
+                videos,
+                exercise_id: exercise?.id ?? null,
+                exercise_status: exercise?.status ?? null,
+                exercise_feedback: exercise?.feedback ?? null,
+                exercise_video_url: exercise?.video_url ?? null,
+                exercise_thumbnail_url: exercise?.thumbnail_url ?? null,
+                has_exercise: !!exercise,
+              };
+            }),
+        }));
+
+      setStudentCourseTree(tree);
+      if (tree.length > 0) setStudentCourseOpenModules(prev => (prev.length === 0 ? [tree[0].id] : prev));
+    } catch (e) {
+      console.warn('[TeacherDashboard] fetchStudentCourseTree falhou:', e);
+      setStudentCourseTree([]);
+    }
+  };
+
+  const toggleCourseVideoRelease = async (videoId: string, currentReleased: boolean) => {
+    if (!selectedStudent) return;
+    try {
+      const response = await apiFetch('/course-videos/release', {
         method: 'POST',
         body: JSON.stringify({
           student_id: selectedStudent.id,
-          lesson_id: lessonId,
-          unlocked: currentLocked
+          items: [{ course_video_id: videoId, is_released: !currentReleased }]
         })
-      }, { prefix: 'Não foi possível liberar/bloquear a aula', jsonBody: true, bearer: true });
+      }, { prefix: 'Não foi possível liberar/bloquear o vídeo', jsonBody: true, bearer: true });
       if (response.ok) {
-        const newStatus = currentLocked ? 'unlocked' : 'locked';
-        setModules(prev => prev.map(mod => ({
+        setStudentCourseTree(prev => prev.map(mod => ({
           ...mod,
-          lessons: (mod.lessons || []).map(l => l.id === lessonId ? { ...l, is_locked: !currentLocked, is_completed: false, status: newStatus } : l)
+          lessons: mod.lessons.map(l => ({
+            ...l,
+            videos: l.videos.map(v => v.id === videoId ? { ...v, is_released: !currentReleased } : v)
+          }))
         })));
       } else {
-        localMutationAtRef.current = 0;
-        pendingLessonKeysRef.current.delete(`${selectedStudent.id}:${lessonId}`);
+        const t = await response.text().catch(() => '');
+        throw new Error(t || `HTTP ${response.status}`);
       }
     } catch (error) {
-      localMutationAtRef.current = 0;
-      pendingLessonKeysRef.current.delete(`${selectedStudent.id}:${lessonId}`);
-      console.error('Erro ao alterar estado da aula:', error);
-      apiAlert('Não foi possível liberar/bloquear a aula', error);
+      console.error('Erro ao liberar/bloquear vídeo do curso:', error);
+      apiAlert('Não foi possível liberar/bloquear o vídeo', error);
+    }
+  };
+
+  /** Aprova/reprova e/ou salva o feedback (só texto) do exercício do aluno em "Meus Cursos". */
+  const setCourseExerciseStatus = async (
+    lesson: StudentCourseLessonLite,
+    status?: 'approved' | 'rejected',
+    feedback?: string,
+  ) => {
+    if (!selectedStudent) return;
+    if (!status && feedback === undefined) return;
+    setSavingCourseFeedbackId(lesson.id);
+    try {
+      const payload: Record<string, unknown> = {
+        student_id: selectedStudent.id,
+        exercise_id: lesson.exercise_id || null,
+        course_lesson_id: lesson.id,
+      };
+      if (status) payload.status = status;
+      if (feedback !== undefined) payload.feedback = feedback;
+      const response = await apiFetch('/course-exercises/status', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }, { prefix: 'Não foi possível atualizar o exercício', jsonBody: true, bearer: true });
+      if (!response.ok) {
+        const t = await response.text().catch(() => '');
+        throw new Error(t || `HTTP ${response.status}`);
+      }
+      setStudentCourseTree(prev => prev.map(mod => ({
+        ...mod,
+        lessons: mod.lessons.map(l => l.id === lesson.id
+          ? {
+              ...l,
+              ...(status ? { exercise_status: status } : {}),
+              ...(feedback !== undefined ? { exercise_feedback: feedback } : {}),
+            }
+          : l)
+      })));
+      // Confirmação visual: mostra "Salvo!" no botão por 2s.
+      setCourseFeedbackSavedId(lesson.id);
+      window.setTimeout(() => {
+        setCourseFeedbackSavedId(cur => (cur === lesson.id ? null : cur));
+      }, 2000);
+    } catch (error) {
+      console.error('Erro ao atualizar o exercício:', error);
+      apiAlert('Não foi possível atualizar o exercício', error);
+    } finally {
+      setSavingCourseFeedbackId(null);
     }
   };
 
@@ -1752,10 +2319,30 @@ export default function TeacherDashboard() {
     }
   };
 
+  const loadStudentCredentials = async (studentId: string) => {
+    if (!studentId) return;
+    setLoadingCredentials(true);
+    try {
+      const resp = await apiFetch(`/admin/students/${studentId}/credentials`, {
+        method: 'GET',
+      }, { prefix: 'Não foi possível carregar os dados de login', bearer: true, throwOnError: true });
+      const data = await resp.json();
+      setEditStudentUsername(String(data?.username || ""));
+      setEditStudentUsernameOriginal(String(data?.username || ""));
+      if (data?.notes != null) setEditStudentNotes(String(data.notes));
+      if (data?.created_at) setEditStudentCreatedAt(String(data.created_at));
+    } catch (err) {
+      console.error('Erro ao carregar credenciais do aluno:', err);
+    } finally {
+      setLoadingCredentials(false);
+    }
+  };
+
   const handleEditStudent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingStudent) return;
 
+    setLoading(true);
     try {
       await apiFetch(`/admin/students/${editingStudent.id}`, {
         method: 'PUT',
@@ -1763,18 +2350,42 @@ export default function TeacherDashboard() {
           full_name: editStudentName,
           instruments: editSelectedInstruments,
           phone: editStudentPhone || null,
+          notes: editStudentNotes,
         }),
       }, { prefix: 'Não foi possível editar o aluno', jsonBody: true, bearer: true });
+
+      // Credenciais: só chama se o login ou a senha foram alterados
+      const credentialsPayload: { username?: string; password?: string } = {};
+      const typedUsername = editStudentUsername.trim();
+      if (typedUsername && typedUsername.toLowerCase() !== editStudentUsernameOriginal.trim().toLowerCase()) {
+        credentialsPayload.username = typedUsername;
+      }
+      if (editStudentPassword.trim()) {
+        credentialsPayload.password = editStudentPassword.trim();
+      }
+      if (credentialsPayload.username || credentialsPayload.password) {
+        await apiFetch(`/admin/students/${editingStudent.id}/credentials`, {
+          method: 'PUT',
+          body: JSON.stringify(credentialsPayload),
+        }, { prefix: 'Não foi possível atualizar o login/senha', jsonBody: true, bearer: true });
+      }
 
       setShowEditStudentModal(false);
       setEditingStudent(null);
       setEditStudentName("");
       setEditSelectedInstruments([]);
       setEditStudentPhone("");
+      setEditStudentUsername("");
+      setEditStudentUsernameOriginal("");
+      setEditStudentPassword("");
+      setEditStudentNotes("");
+      setEditStudentCreatedAt(null);
       fetchStudents();
     } catch (err) {
       console.error('Erro ao editar aluno:', err);
       apiAlert('Não foi possível editar o aluno', err);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -1782,6 +2393,64 @@ export default function TeacherDashboard() {
     try { clearTeacherNav(navUserId || teacherId); } catch {}
     try { clearTeacherModals(navUserId || teacherId); } catch {}
     await supabase.auth.signOut();
+  };
+
+  const handleAvatarUpload = async (file: File) => {
+    if (!teacherId || !file) return;
+    if (!file.type.startsWith('image/')) {
+      alert('Selecione um arquivo de imagem (JPG, PNG ou WEBP).');
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      alert('A imagem é muito grande. Escolha uma com até 4MB.');
+      return;
+    }
+    setUploadingAvatar(true);
+    try {
+      const form = new FormData();
+      form.append('teacher_id', teacherId);
+      form.append('file', file);
+      const resp = await apiFetch('/upload-avatar', {
+        method: 'POST',
+        body: form,
+      }, { prefix: 'Não foi possível enviar a foto', jsonBody: false, bearer: true, throwOnError: true });
+      const data = await resp.json();
+      const url = String(data?.avatar_url || '');
+      if (url) {
+        setTeacherAvatar(url);
+        setTeacherProfile((prev: any) => ({ ...prev, avatar_url: url }));
+      }
+      alert('Foto atualizada com sucesso!');
+    } catch (err) {
+      console.error('Erro ao enviar avatar:', err);
+      apiAlert('Não foi possível enviar a foto', err);
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const handleExportStudentsCsv = () => {
+    if (!students || students.length === 0) {
+      alert('Nenhum aluno para exportar.');
+      return;
+    }
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const header = ['Nome', 'Telefone', 'Instrumentos'];
+    const lines = students.map((s) => [
+      esc(s.full_name),
+      esc(s.phone || ''),
+      esc((s.instruments || []).join(', ')),
+    ].join(','));
+    const csv = '\uFEFF' + [header.join(','), ...lines].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `alunos-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   const handleAddStudent = async (e: React.FormEvent) => {
@@ -1912,7 +2581,7 @@ export default function TeacherDashboard() {
     (typeof selectedCourseForModule !== 'undefined' ? selectedCourseForModule : null) || 
     (window as any).selectedCourseForModuleId;
 
-  console.log('handleAddModule called!', { selectedCourse, selectedCourseForModule, targetCourseId, moduleTitle, moduleDescription });
+  console.log('handleAddModule called! (course_modules SEPARADO)', { selectedCourse, selectedCourseForModule, targetCourseId, moduleTitle, moduleDescription });
 
   if (!targetCourseId) {
     console.error('Nenhum curso selecionado!');
@@ -1920,35 +2589,37 @@ export default function TeacherDashboard() {
     return;
   }
 
-  console.log('Iniciando criação do módulo...', targetCourseId, moduleTitle);
+  if (!moduleTitle || !String(moduleTitle).trim()) {
+    alert('Título do módulo é obrigatório.');
+    return;
+  }
+
   setLoading(true);
   try {
-    // 1. Busca a maior ordem atual para este instrumento
-    const { data: existingModules, error: fetchError } = await supabase
-      .from('modules')
-      .select('order')
-      .eq('instrument_id', targetCourseId)
-      .order('order', { ascending: false })
-      .limit(1);
-      
-    if (fetchError) throw fetchError;
+    const res = await apiFetch('/course-modules', {
+      method: 'POST',
+      body: {
+        course_id: targetCourseId,
+        title: String(moduleTitle).trim(),
+        description: String(moduleDescription || '').trim(),
+      },
+    }, {
+      jsonBody: true,
+      bearer: true,
+      throwOnError: false,
+      prefix: 'Erro ao criar módulo',
+    });
+
+    // Leia também o JSON de respostas 4xx/5xx para mostrar o motivo real enviado pela API.
+    const resBody = res ? await res.json().catch(() => ({} as any)) : {};
+    if (!res || !res.ok || !resBody?.success) {
+      const msg = resBody?.detail || resBody?.message || resBody?.error || 'O backend não enviou detalhes do erro.';
+      alert(`Não foi possível criar o módulo (HTTP ${res?.status || 'sem resposta'}): ${String(msg)}`);
+      setLoading(false);
+      return;
+    }
     
-    const nextOrder = existingModules && existingModules.length > 0 ? (existingModules[0].order || 0) + 1 : 1;
-    
-    // 2. Insere o novo módulo no Supabase
-    const { data, error } = await supabase
-      .from('modules')
-      .insert([{ 
-        instrument_id: targetCourseId, 
-        title: moduleTitle, 
-        description: moduleDescription,
-        order: nextOrder
-      }])
-      .select();
-      
-    if (error) throw error;
-    
-    console.log('Módulo criado com sucesso:', data);
+    console.log('Módulo criado com sucesso (course_modules):', resBody.data);
     alert('Módulo criado com sucesso!');
     
     setShowAddModuleModal(false);
@@ -1969,27 +2640,80 @@ export default function TeacherDashboard() {
   }
 };
 
-  const handleDeleteLesson = async (lesson: Lesson) => {
-    if (!window.confirm(`Tem certeza que deseja excluir a aula "${lesson.title}"?`)) {
+  const handleImportLegacyCourseVideo = async (video: CourseVideoRow) => {
+    if (!selectedCourse || !teacherId) {
+      alert('Selecione um curso e confirme o login do professor.');
+      return;
+    }
+    try {
+      const params = new URLSearchParams({
+        lesson_id: video.id,
+        teacher_id: teacherId,
+        course_id: selectedCourse.id,
+      });
+      const res = await apiFetch(`/course-videos/import-legacy?${params.toString()}`, {
+        method: 'POST',
+      }, {
+        jsonBody: false, bearer: true, throwOnError: false,
+        prefix: 'Não foi possível criar uma cópia independente do vídeo',
+      });
+      const body = res ? await res.json().catch(() => ({} as any)) : {};
+      if (!res?.ok || !body?.success) {
+        alert(body?.detail || 'Não foi possível criar a cópia independente.');
+        return;
+      }
+      await fetchCourseVideos(selectedCourse.id);
+    } catch (err: any) {
+      console.error('Erro ao copiar vídeo legado:', err);
+      apiAlert('Não foi possível criar uma cópia independente do vídeo', err);
+    }
+  };
+
+  const handleDeleteCourseVideo = async (videoId: string) => {
+    const video = courseVideosList.find(v => v.id === videoId);
+    const title = video?.title || 'este vídeo';
+    if (!window.confirm(`Tem certeza que deseja excluir o vídeo "${title}"?`)) {
       return;
     }
 
-    setDeletingLesson(true);
+    setDeletingCourseVideo(true);
     try {
-      await apiFetch(`/lessons/${lesson.id}`, {
+      await apiFetch(`/course-videos/${videoId}`, {
         method: 'DELETE'
-      }, { prefix: 'Não foi possível excluir a aula', bearer: true });
+      }, { prefix: 'Não foi possível excluir o vídeo', bearer: true, throwOnError: true });
 
-      console.log('Aula excluída com sucesso');
       if (selectedCourse) {
-        await fetchCourseModules(selectedCourse.id);
         fetchCourseVideos(selectedCourse.id);
       }
     } catch (err) {
-      console.error('Erro ao excluir aula:', err);
-      apiAlert('Não foi possível excluir a aula', err);
+      console.error('Erro ao excluir vídeo:', err);
+      apiAlert('Não foi possível excluir o vídeo', err);
     } finally {
-      setDeletingLesson(false);
+      setDeletingCourseVideo(false);
+    }
+  };
+
+  const handleRemoveLegacyCourseVideo = async (cv: any) => {
+    const lessonId = cv?.lesson_id || cv?.id;
+    if (!lessonId) return;
+    if (!window.confirm(`Remover o vídeo de "${cv.title}" da Biblioteca Guiada?\n\nA AULA NÃO será apagada — apenas o vídeo será removido (do banco e do R2).`)) {
+      return;
+    }
+    setDeletingCourseVideo(true);
+    try {
+      await apiFetch('/library/lesson/remove-video', {
+        method: 'POST',
+        body: JSON.stringify({ lesson_id: lessonId })
+      }, { prefix: 'Não foi possível remover o vídeo', jsonBody: true, bearer: true, throwOnError: true });
+
+      if (selectedCourse) {
+        fetchCourseVideos(selectedCourse.id);
+      }
+    } catch (err) {
+      console.error('Erro ao remover vídeo da aula:', err);
+      apiAlert('Não foi possível remover o vídeo', err);
+    } finally {
+      setDeletingCourseVideo(false);
     }
   };
 
@@ -2033,108 +2757,85 @@ export default function TeacherDashboard() {
 
   const handleUploadVideo = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedModule || !selectedVideoFile) return;
-
-    console.log('Iniciando upload do vídeo...', videoTitle);
-    console.log('selectedModule:', selectedModule);
-    setUploading(true);
-    setUploadProgress(0);
-
-    const uploadUrl = `${API_BASE_URL}/upload-lesson-video`;
-    const formData = new FormData();
-    formData.append('module_id', selectedModule);
-    formData.append('title', videoTitle);
-    formData.append('description', videoDescription);
-    formData.append('video', selectedVideoFile);
-
-    const token = await getApiBearerToken();
-
-    console.log('Iniciando XHR para o backend...', uploadUrl);
-
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', uploadUrl);
-    xhr.withCredentials = true;
-    if (token) {
-      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    if (!videoTitle.trim() || !selectedVideoFile) return;
+    if (!teacherId) {
+      alert('Professor não identificado. Faça login novamente.');
+      return;
     }
-    
-    let phase2Interval: any = null;
 
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) {
-        const percentCompleted = Math.round((event.loaded / event.total) * 85);
-        setUploadProgress(percentCompleted);
-        console.log(`Progresso do upload (Fase 1): ${percentCompleted}%`);
+    setUploading(true);
+    setUploadProgress(5);
+
+    try {
+      const formData = new FormData();
+      formData.append('teacher_id', teacherId);
+      formData.append('title', videoTitle.trim());
+      if (videoDescription.trim()) {
+        formData.append('description', videoDescription.trim());
       }
-    };
 
-    xhr.upload.onloadend = () => {
-      console.log('Upload para o servidor concluído. Iniciando Fase 2...');
-      let currentProgress = 85;
-      phase2Interval = setInterval(() => {
-        if (currentProgress < 99) {
-          currentProgress += 1;
-          setUploadProgress(currentProgress);
-          console.log(`Processando no servidor (Fase 2): ${currentProgress}%`);
+      const effectiveCourseId = selectedCourseForUpload || selectedCourse?.id || null;
+      if (effectiveCourseId) {
+        formData.append('course_id', effectiveCourseId);
+      }
+
+      const effectiveStudentId = selectedStudentForUpload || selectedStudent?.id || null;
+      if (effectiveStudentId) {
+        formData.append('student_id', effectiveStudentId);
+      }
+
+      if (uploadAssocLessonId) {
+        formData.append('lesson_id', uploadAssocLessonId);
+      }
+
+      // Vínculo com aula PRÓPRIA do curso (course_lessons) — opcional.
+      const effectiveCourseLessonId = uploadAssocCourseLessonId || videoFilterLessonId || null;
+      if (effectiveCourseLessonId) {
+        formData.append('course_lesson_id', effectiveCourseLessonId);
+      }
+
+      formData.append('file', selectedVideoFile);
+
+      setUploadProgress(15);
+
+      const response = await apiFetch(
+        '/course-videos/upload',
+        {
+          method: 'POST',
+          body: formData,
+        },
+        {
+          jsonBody: false,
+          bearer: true,
+          throwOnError: true,
+          prefix: 'Não foi possível enviar o vídeo',
         }
-      }, 300);
-    };
+      );
 
-    const extractXhrDetail = (respText: string) => {
-      if (!respText) return '';
-      try {
-        const j = JSON.parse(respText);
-        if (j?.detail) return typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail);
-        if (j?.error) return typeof j.error === 'string' ? j.error : JSON.stringify(j.error);
-        if (j?.message) return typeof j.message === 'string' ? j.message : JSON.stringify(j.message);
-        return respText.slice(0, 260);
-      } catch {
-        return respText.slice(0, 260);
-      }
-    };
+      setUploadProgress(100);
 
-    xhr.onload = async () => {
-      if (phase2Interval) clearInterval(phase2Interval);
-      
-      if (xhr.status >= 200 && xhr.status < 300) {
-        setUploadProgress(100);
-        console.log('Fase 3: 100% - concluído!');
-        
-        setTimeout(async () => {
-          const data = JSON.parse(xhr.responseText);
-          console.log('Vídeo enviado com sucesso:', data);
-          setShowUploadModal(false);
-          setVideoTitle("");
-          setVideoDescription("");
-          setSelectedModule("");
-          setSelectedVideoFile(null);
-          setUploadProgress(0);
-          if (selectedCourse) {
-            await fetchCourseModules(selectedCourse.id);
-            fetchCourseVideos(selectedCourse.id);
-          }
-          setUploading(false);
-        }, 500);
-      } else {
-        const detail = extractXhrDetail(xhr.responseText);
-        const msg = `Não foi possível enviar o vídeo — HTTP ${xhr.status}${xhr.statusText ? ` (${xhr.statusText})` : ''}${detail ? ' | ' + detail : ''}`;
-        console.error('Erro na resposta do servidor:', xhr.status, xhr.responseText);
-        alert(msg);
-        setUploading(false);
-        setUploadProgress(0);
-      }
-    };
+      await new Promise((r) => setTimeout(r, 400));
 
-    xhr.onerror = () => {
-      if (phase2Interval) clearInterval(phase2Interval);
-      console.error('Erro na requisição XHR');
-      const detail = extractXhrDetail(xhr.responseText);
-      alert(`Não foi possível enviar o vídeo — falha de rede/CORS${detail ? ' | ' + detail : ''}`);
-      setUploading(false);
+      setShowUploadModal(false);
+      setVideoTitle("");
+      setVideoDescription("");
+      setSelectedModule("");
+      setSelectedVideoFile(null);
       setUploadProgress(0);
-    };
+      setSelectedCourseForUpload(null);
+      setSelectedStudentForUpload(null);
+      resetUploadAssoc();
 
-    xhr.send(formData);
+      if (selectedCourse) {
+        fetchCourseVideos(selectedCourse.id);
+      }
+    } catch (err) {
+      console.error('Erro ao enviar vídeo:', err);
+      apiAlert('Não foi possível enviar o vídeo', err);
+      setUploadProgress(0);
+    } finally {
+      setUploading(false);
+    }
   };
 
   return (
@@ -2417,7 +3118,13 @@ export default function TeacherDashboard() {
                       setEditStudentName(student.full_name);
                       setEditSelectedInstruments(student.instruments);
                       setEditStudentPhone(student.phone || "");
+                      setEditStudentUsername("");
+                      setEditStudentPassword("");
+                      setEditStudentNotes(student.notes || "");
+                      setEditStudentCreatedAt(student.created_at || null);
+                      setShowEditPassword(false);
                       setShowEditStudentModal(true);
+                      loadStudentCredentials(student.id);
                     }}
                     className="p-2 text-zinc-500 hover:text-[#22c55e] transition-colors"
                   >
@@ -2659,23 +3366,23 @@ export default function TeacherDashboard() {
                       />
                     </div>
                     <label className="absolute bottom-0 right-0 w-8 h-8 rounded-full bg-[#22c55e] flex items-center justify-center cursor-pointer hover:bg-[#16a34a] transition-colors">
-                      <Plus className="w-4 h-4 text-black" />
+                      {uploadingAvatar ? <Loader2 className="w-4 h-4 text-black animate-spin" /> : <Plus className="w-4 h-4 text-black" />}
                       <input 
                         type="file" 
                         className="hidden" 
                         accept="image/*" 
+                        disabled={uploadingAvatar}
                         onChange={(e) => {
                           const file = e.target.files?.[0];
-                          if (file) {
-                            const reader = new FileReader();
-                            reader.onloadend = () => setTeacherAvatar(reader.result as string);
-                            reader.readAsDataURL(file);
-                          }
+                          if (file) handleAvatarUpload(file);
+                          e.target.value = "";
                         }} 
                       />
                     </label>
                   </div>
                 </div>
+
+                <p className="text-[0.6875rem] text-zinc-600 -mt-2">JPG, PNG ou WEBP até 4MB. A foto é enviada para o servidor e não pesa no banco de dados.</p>
 
                 <div>
                   <label className="text-xs text-zinc-500 mb-1 block">Nome</label>
@@ -2751,75 +3458,30 @@ export default function TeacherDashboard() {
               </div>
             </div>
 
-            {/* Seção Preferências - Tema */}
+            {/* Seção Conta & Acesso */}
             <div className="bg-zinc-900/40 rounded-2xl border border-white/5 p-5">
-              <h3 className="font-bold mb-4">Tema do App</h3>
-              <div className="grid grid-cols-3 gap-4">
-                <button 
-                  onClick={() => setTheme("dark")}
-                  className={cn(
-                    "p-4 rounded-xl border transition-all",
-                    theme === "dark" 
-                      ? "bg-zinc-800 border-[#22c55e]/50" 
-                      : "bg-zinc-800/50 border-transparent hover:border-white/10"
-                  )}
-                >
-                  <div className="w-full h-20 bg-black rounded-lg mb-2 border border-zinc-800" />
-                  <p className="text-xs font-bold">Escuro</p>
-                </button>
-
-                <button 
-                  onClick={() => setTheme("light")}
-                  className={cn(
-                    "p-4 rounded-xl border transition-all",
-                    theme === "light" 
-                      ? "bg-zinc-800 border-[#22c55e]/50" 
-                      : "bg-zinc-800/50 border-transparent hover:border-white/10"
-                  )}
-                >
-                  <div className="w-full h-20 bg-white rounded-lg mb-2 border border-zinc-200" />
-                  <p className="text-xs font-bold">Claro</p>
-                </button>
-
-                <button 
-                  onClick={() => setTheme("neon")}
-                  className={cn(
-                    "p-4 rounded-xl border transition-all",
-                    theme === "neon" 
-                      ? "bg-zinc-800 border-[#22c55e]/50" 
-                      : "bg-zinc-800/50 border-transparent hover:border-white/10"
-                  )}
-                >
-                  <div className="w-full h-20 rounded-lg mb-2 bg-gradient-to-br from-purple-900 to-pink-900" />
-                  <p className="text-xs font-bold">Neon</p>
-                </button>
-              </div>
-            </div>
-
-            {/* Seção Conta */}
-            <div className="bg-zinc-900/40 rounded-2xl border border-white/5 p-5">
-              <h3 className="font-bold mb-4">Conta</h3>
+              <h3 className="font-bold mb-4">Conta & Acesso</h3>
               <div className="space-y-3">
+                <div>
+                  <label className="text-xs text-zinc-500 mb-1 block">Usuário de Login</label>
+                  <input
+                    type="text"
+                    readOnly
+                    value={accountUsername || "—"}
+                    className="w-full px-4 py-3 rounded-xl bg-zinc-800/40 border border-white/5 text-sm text-zinc-400 cursor-not-allowed"
+                  />
+                </div>
+
                 <button 
                   onClick={() => setShowChangePassword(!showChangePassword)}
                   className="w-full px-4 py-3 rounded-xl bg-zinc-800 text-sm font-bold hover:bg-zinc-700 transition-colors text-left flex items-center justify-between"
                 >
-                  Alterar Senha
+                  Trocar Senha
                   {showChangePassword ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                 </button>
 
                 {showChangePassword && (
                   <div className="space-y-3 pt-3 border-t border-white/5">
-                    <div>
-                      <label className="text-xs text-zinc-500 mb-1 block">Senha Atual</label>
-                      <input 
-                        type="password" 
-                        className="w-full px-4 py-3 rounded-xl bg-zinc-800 border border-white/5 text-sm focus:outline-none focus:border-[#22c55e]/50"
-                        placeholder="Digite sua senha atual"
-                        value={currentPassword}
-                        onChange={(e) => setCurrentPassword(e.target.value)}
-                      />
-                    </div>
                     <div>
                       <label className="text-xs text-zinc-500 mb-1 block">Nova Senha</label>
                       <input 
@@ -2843,33 +3505,35 @@ export default function TeacherDashboard() {
                     <button 
                       disabled={changingPassword}
                       onClick={async () => {
-                        if (newPassword !== confirmPassword) {
-                          alert("As senhas não conferem!");
-                          return;
-                        }
                         if (!newPassword) {
                           alert("Digite uma nova senha!");
                           return;
                         }
-                        
+                        if (newPassword.length < 6) {
+                          alert("A senha deve ter pelo menos 6 caracteres.");
+                          return;
+                        }
+                        if (newPassword !== confirmPassword) {
+                          alert("As senhas não conferem!");
+                          return;
+                        }
+
                         setChangingPassword(true);
-                        
+
                         try {
-                          // Update password in Supabase Auth
                           const { error } = await supabase.auth.updateUser({
                             password: newPassword
                           });
-                          
+
                           if (error) throw error;
-                          
+
                           alert("Senha alterada com sucesso!");
-                          setCurrentPassword("");
                           setNewPassword("");
                           setConfirmPassword("");
                           setShowChangePassword(false);
                         } catch (err) {
                           console.error('Erro ao alterar senha:', err);
-                          alert("Erro ao alterar senha! Verifique a senha atual e tente novamente.");
+                          alert("Erro ao alterar senha! A nova senha deve ter pelo menos 6 caracteres.");
                         } finally {
                           setChangingPassword(false);
                         }
@@ -2880,6 +3544,81 @@ export default function TeacherDashboard() {
                     </button>
                   </div>
                 )}
+
+                <button
+                  onClick={handleLogout}
+                  className="w-full px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-sm font-bold hover:bg-red-500/20 transition-colors flex items-center justify-center gap-2"
+                >
+                  <LogOut className="w-4 h-4" />
+                  Sair da conta
+                </button>
+              </div>
+            </div>
+
+            {/* Seção Notificações */}
+            <div className="bg-zinc-900/40 rounded-2xl border border-white/5 p-5">
+              <h3 className="font-bold mb-4">Notificações</h3>
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const v = !notifSound;
+                    setNotifSound(v);
+                    try { localStorage.setItem('notif_sound', v ? '1' : '0'); } catch {}
+                  }}
+                  className="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 transition-colors"
+                >
+                  <span className="text-sm font-medium flex items-center gap-2">
+                    <Volume2 className="w-4 h-4 text-zinc-400" /> Som de alerta
+                  </span>
+                  <span className={cn("w-11 h-6 rounded-full transition-colors relative flex-shrink-0", notifSound ? "bg-[#22c55e]" : "bg-zinc-600")}>
+                    <span className={cn("absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all", notifSound ? "left-[22px]" : "left-0.5")} />
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const v = !notifVibrate;
+                    setNotifVibrate(v);
+                    try { localStorage.setItem('notif_vibrate', v ? '1' : '0'); } catch {}
+                  }}
+                  className="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 transition-colors"
+                >
+                  <span className="text-sm font-medium flex items-center gap-2">
+                    <Vibrate className="w-4 h-4 text-zinc-400" /> Vibrar
+                  </span>
+                  <span className={cn("w-11 h-6 rounded-full transition-colors relative flex-shrink-0", notifVibrate ? "bg-[#22c55e]" : "bg-zinc-600")}>
+                    <span className={cn("absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all", notifVibrate ? "left-[22px]" : "left-0.5")} />
+                  </span>
+                </button>
+              </div>
+              <p className="text-xs text-zinc-600 mt-3">Avisos quando chega novidade (exercício enviado, aprovação, feedback). O som pode ser bloqueado pelo navegador até a primeira interação na tela.</p>
+            </div>
+
+            {/* Seção Sobre & Suporte */}
+            <div className="bg-zinc-900/40 rounded-2xl border border-white/5 p-5">
+              <h3 className="font-bold mb-4">Sobre & Suporte</h3>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between text-sm px-1">
+                  <span className="text-zinc-400 flex items-center gap-2"><Info className="w-4 h-4" /> Versão do app</span>
+                  <span className="text-zinc-200 font-semibold">0.1.0</span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportStudentsCsv}
+                  className="w-full px-4 py-3 rounded-xl bg-zinc-800 text-sm font-bold hover:bg-zinc-700 transition-colors text-left flex items-center gap-2"
+                >
+                  <Download className="w-4 h-4 text-zinc-400" /> Exportar alunos (CSV)
+                </button>
+
+                <a
+                  href="mailto:contato@devolvase.app?subject=Suporte%20DevolvaSe"
+                  className="w-full px-4 py-3 rounded-xl bg-zinc-800 text-sm font-bold hover:bg-zinc-700 transition-colors text-left flex items-center gap-2"
+                >
+                  <HelpCircle className="w-4 h-4 text-zinc-400" /> Falar com o suporte
+                </a>
               </div>
             </div>
           </div>
@@ -2917,141 +3656,319 @@ export default function TeacherDashboard() {
                 </div>
               </header>
               
-              <div className="flex-1 overflow-y-auto p-4 md:p-8 space-y-6">
-                {courseModules.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center text-zinc-600 py-12">
-                    <div className="w-20 h-20 rounded-full bg-zinc-900 flex items-center justify-center mb-6">
-                      <BookOpen className="w-10 h-10" />
-                    </div>
-                    <h3 className="text-xl font-bold text-white mb-2">Nenhum módulo encontrado</h3>
-                    <p className="text-sm max-w-xs text-center">Crie um módulo primeiro para poder adicionar aulas.</p>
-                  </div>
-                ) : (
-                  courseModules.map((module) => (
-                    <div key={module.id} className="bg-zinc-900/40 rounded-3xl border border-white/5 overflow-hidden">
-                      <div className="p-5 border-b border-white/5">
-                        <h3 className="font-bold text-lg">{module.title}</h3>
-                        {module.description && (
-                          <p className="text-sm text-zinc-500 mt-1">{module.description}</p>
-                        )}
+              <div className="flex-1 overflow-y-auto p-4 md:p-8">
+                <div className="grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-6 items-start">
+
+                  {/* ===== COLUNA ESQUERDA: MÓDULOS E AULAS PRÓPRIOS DO CURSO ===== */}
+                  <aside className="bg-black/40 rounded-2xl border border-white/5 p-4 space-y-3 lg:sticky lg:top-4 lg:max-h-[calc(100dvh-8rem)] lg:overflow-y-auto">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-white truncate">Módulos do Curso</h3>
+                        <p className="text-[0.6875rem] text-zinc-500">Conteúdo que o aluno vê</p>
                       </div>
-                      
-                      {(module.lessons || []).length === 0 ? (
-                        <div className="p-8 text-center text-zinc-600">
-                          <div className="w-16 h-16 rounded-full bg-zinc-800 flex items-center justify-center mx-auto mb-4">
-                            <Video className="w-8 h-8 text-zinc-600" />
+                      <button
+                        onClick={() => {
+                          setSelectedCourseForModule(selectedCourse?.id || null);
+                          setShowAddModuleModal(true);
+                        }}
+                        className="shrink-0 flex items-center gap-1 px-3 py-2 rounded-xl bg-zinc-800 text-white text-xs font-bold hover:bg-zinc-700 transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Módulo
+                      </button>
+                    </div>
+
+                    {courseModules.length === 0 ? (
+                      <div className="text-center py-6">
+                        <p className="text-xs text-zinc-500">Nenhum módulo neste curso ainda.</p>
+                        <p className="text-[0.6875rem] text-zinc-600 mt-1">Clique em "Módulo" para começar.</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {courseModules.map((module) => {
+                          const moduleLessons = courseLessons.filter(l => l.module_id === module.id);
+                          const isExpanded = expandedCourseModuleId === module.id;
+                          return (
+                            <div key={module.id} className="rounded-xl bg-zinc-900/60 border border-white/5 overflow-hidden">
+                              <div className="flex items-start gap-2 p-2.5">
+                                <button
+                                  onClick={() => setExpandedCourseModuleId(isExpanded ? null : module.id)}
+                                  className="mt-0.5 shrink-0 p-1 text-zinc-500 hover:text-white transition-colors"
+                                  title={isExpanded ? 'Recolher' : 'Expandir aulas'}
+                                >
+                                  <ChevronRight className={cn("w-4 h-4 transition-transform", isExpanded && "rotate-90")} />
+                                </button>
+                                <div className="flex-1 min-w-0">
+                                  <p className="text-sm font-bold text-white truncate">{module.title}</p>
+                                  {module.description ? (
+                                    <p className="text-[0.6875rem] text-zinc-500 line-clamp-2 mt-0.5">{module.description}</p>
+                                  ) : null}
+                                  <p className="text-[0.625rem] text-zinc-600 mt-1">
+                                    {moduleLessons.length} aula{moduleLessons.length === 1 ? '' : 's'}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    onClick={() => {
+                                      setCourseLessonModuleId(module.id);
+                                      setCourseLessonTitle("");
+                                      setCourseLessonDescription("");
+                                      setShowAddCourseLessonModal(true);
+                                    }}
+                                    className="p-2 text-zinc-500 hover:text-[#22c55e] transition-colors"
+                                    title="Adicionar aula neste módulo"
+                                  >
+                                    <Plus className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    onClick={() => handleDeleteCourseModule(module)}
+                                    className="p-2 text-zinc-500 hover:text-red-500 transition-colors"
+                                    title="Apagar este módulo"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {isExpanded && (
+                                <div className="border-t border-white/5 p-2 space-y-1.5 bg-black/30">
+                                  {moduleLessons.length === 0 ? (
+                                    <p className="text-[0.6875rem] text-zinc-600 px-2 py-2">
+                                      Nenhuma aula. Use o "+" acima para adicionar.
+                                    </p>
+                                  ) : (
+                                    moduleLessons.map((cl) => {
+                                      const videoCount = courseVideosList.filter(
+                                        v => v.course_lesson_id === cl.id || (!v.course_lesson_id && v.lesson_id === cl.library_lesson_id)
+                                      ).length;
+                                      const isActive = videoFilterLessonId === cl.id;
+                                      return (
+                                        <div
+                                          key={cl.id}
+                                          className={cn(
+                                            "rounded-lg border p-2 transition-colors cursor-pointer",
+                                            isActive ? "border-[#22c55e]/40 bg-[#22c55e]/5" : "border-white/5 bg-zinc-900/40 hover:border-white/10"
+                                          )}
+                                          onClick={() => setVideoFilterLessonId(isActive ? null : cl.id)}
+                                        >
+                                          <div className="flex items-start gap-2">
+                                            <div className="flex-1 min-w-0">
+                                              <p className="text-xs font-bold text-white truncate">{cl.title}</p>
+                                              {cl.description ? (
+                                                <p className="text-[0.625rem] text-zinc-500 line-clamp-2 mt-0.5">{cl.description}</p>
+                                              ) : null}
+                                              {videoCount > 0 && (
+                                                <p className="text-[0.625rem] text-[#22c55e] mt-1">
+                                                  🎬 {videoCount} vídeo{videoCount === 1 ? '' : 's'}
+                                                </p>
+                                              )}
+                                            </div>
+                                            <button
+                                              onClick={(e) => { e.stopPropagation(); handleDeleteCourseLesson(cl); }}
+                                              className="p-1.5 text-zinc-600 hover:text-red-500 transition-colors shrink-0"
+                                              title="Apagar esta aula"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      );
+                                    })
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </aside>
+
+                  {/* ===== COLUNA DIREITA: VÍDEOS DO CURSO ===== */}
+                  <section className="space-y-4 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-bold text-white mr-auto">
+                        Vídeos do Curso
+                        <span className="text-zinc-500 font-normal ml-2">
+                          {courseVideosList.filter(v => !videoFilterLessonId || v.course_lesson_id === videoFilterLessonId).length}
+                        </span>
+                      </h3>
+                      {videoFilterLessonId && (
+                        <button
+                          onClick={() => setVideoFilterLessonId(null)}
+                          className="flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#22c55e]/15 text-[#22c55e] text-xs font-bold border border-[#22c55e]/30 hover:bg-[#22c55e]/25 transition-colors"
+                        >
+                          Aula: {courseLessons.find(l => l.id === videoFilterLessonId)?.title || 'selecionada'}
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+
+                    {(() => {
+                      const visibleVideos = courseVideosList.filter(
+                        v => !videoFilterLessonId || v.course_lesson_id === videoFilterLessonId
+                      );
+                      if (visibleVideos.length === 0) {
+                        return (
+                          <div className="flex flex-col items-center justify-center text-zinc-600 py-12">
+                            <div className="w-20 h-20 rounded-full bg-zinc-900 flex items-center justify-center mb-6">
+                              <Video className="w-10 h-10" />
+                            </div>
+                            <h3 className="text-xl font-bold text-white mb-2">Nenhum vídeo encontrado</h3>
+                            <p className="text-sm max-w-xs text-center">Clique em "Upload de Novo Vídeo" para adicionar o primeiro conteúdo.</p>
                           </div>
-                          <h4 className="font-bold text-white mb-2">Nenhuma aula neste módulo</h4>
-                          <p className="text-sm mb-4">Adicione o primeiro vídeo para começar</p>
-                          <button 
-                            onClick={() => { 
-                              setSelectedModule(module.id); 
-                              setShowUploadModal(true); 
-                            }}
-                            className="px-4 py-2 bg-gradient-to-r from-[#22c55e] to-[#16a34a] text-white font-bold text-sm rounded-xl"
-                          >
-                            Adicionar Aula
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 p-5">
-                          {(module.lessons || []).map((lesson) => (
-                            <div key={lesson.id} className="bg-black/40 rounded-2xl border border-white/5 overflow-hidden group hover:border-[#22c55e]/30 transition-all">
-                              <div 
+                        );
+                      }
+                      return (
+                        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                          {visibleVideos.map((cv) => (
+                            <div key={cv.id} className="bg-black/40 rounded-2xl border border-white/5 overflow-hidden group hover:border-[#22c55e]/30 transition-all">
+                              <div
                                 className="relative aspect-video bg-zinc-800 cursor-pointer"
-                                onClick={() => lesson.video_url && setSelectedLessonForModal(lesson)}
+                                onClick={() => cv.video_url && setSelectedLessonForModal({ id: cv.id, title: cv.title, video_url: cv.video_url, description: cv.description, is_locked: false } as any)}
                               >
-                                {lesson.video_url ? (
-                                  <video 
-                                    src={lesson.video_url} 
+                                {cv.video_url ? (
+                                  <video
+                                    src={cv.video_url}
                                     controls
                                     preload="metadata"
                                     className="w-full h-full object-cover"
-                                    onClick={(e) => e.stopPropagation()} // Prevent double-click to open modal
+                                    onClick={(e) => e.stopPropagation()}
                                   />
                                 ) : (
                                   <div className="w-full h-full flex items-center justify-center">
                                     <Video className="w-12 h-12 text-zinc-600" />
                                   </div>
                                 )}
-                                {!lesson.video_url && (
+                                {!cv.video_url && (
                                   <div className="absolute inset-0 flex items-center justify-center">
-                                    <button 
-                                      onClick={() => setSelectedLessonForModal(lesson)}
+                                    <button
+                                      onClick={() => setSelectedLessonForModal({ id: cv.id, title: cv.title, video_url: cv.video_url, description: cv.description, is_locked: false } as any)}
                                       className="w-12 h-12 rounded-full bg-white/20 backdrop-blur-md border border-white/30 flex items-center justify-center hover:bg-white/30 transition-all"
                                     >
                                       <Play className="w-6 h-6 text-white fill-white" />
                                     </button>
                                   </div>
                                 )}
+                                {cv.is_legacy ? (
+                                  <div className="absolute top-2 left-2 bg-amber-500/90 text-black text-[0.625rem] font-black px-2 py-1 rounded-full backdrop-blur-sm">
+                                    LEGADO — BIBLIOTECA
+                                  </div>
+                                ) : cv.course_lesson_id ? (
+                                  <div className="absolute top-2 left-2 bg-[#22c55e]/90 text-black text-[0.625rem] font-black px-2 py-1 rounded-full flex items-center gap-1 backdrop-blur-sm">
+                                    🔗 Aula do curso
+                                  </div>
+                                ) : cv.lesson_id ? (
+                                  <div className="absolute top-2 left-2 bg-blue-500/90 text-white text-[0.625rem] font-black px-2 py-1 rounded-full flex items-center gap-1 backdrop-blur-sm">
+                                    🔗 Biblioteca
+                                  </div>
+                                ) : null}
                               </div>
                               <div className="p-4 space-y-3">
                                 <div className="flex justify-between items-start gap-2">
-                                  <h4 className="font-bold text-sm leading-tight">{lesson.title}</h4>
-                                  <div className="relative" ref={openDropdownLessonId === lesson.id ? dropdownRef : null}>
-                                    <button 
-                                      className="text-zinc-600 hover:text-white transition-colors"
+                                  <div className="flex-1 min-w-0">
+                                    <h4 className="font-bold text-sm leading-tight truncate">{cv.title}</h4>
+                                    {cv.is_legacy && (
+                                      <p className="text-[0.625rem] text-amber-500 mt-1">
+                                        Vídeo antigo (ainda na Biblioteca Guiada)
+                                      </p>
+                                    )}
+                                    {!cv.is_legacy && cv.course_lesson_id && (
+                                      <p className="text-[0.625rem] text-[#22c55e] mt-1 truncate">
+                                        🔗 Aula: <span className="font-bold">{courseLessons.find(l => l.id === cv.course_lesson_id)?.title || 'deste curso'}</span>
+                                      </p>
+                                    )}
+                                    {!cv.is_legacy && !cv.course_lesson_id && cv.lesson_id && (
+                                      <p className="text-[0.625rem] text-blue-400 mt-1 truncate">
+                                        🔗 Biblioteca: <span className="font-bold">{cv.lesson?.title || 'Biblioteca Guiada'}</span>
+                                      </p>
+                                    )}
+                                  </div>
+                                  <div className="relative" ref={openDropdownLessonId === cv.id ? dropdownRef : null}>
+                                    <button
+                                      className="text-zinc-600 hover:text-white transition-colors shrink-0"
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        setOpenDropdownLessonId(openDropdownLessonId === lesson.id ? null : lesson.id);
+                                        setOpenDropdownLessonId(openDropdownLessonId === cv.id ? null : cv.id);
                                       }}
                                     >
                                       <MoreVertical className="w-4 h-4" />
                                     </button>
-                                    
-                                    {/* Dropdown Menu */}
-                                    {openDropdownLessonId === lesson.id && (
-                                      <div className="absolute right-0 top-full mt-2 w-40 bg-zinc-800 border border-white/5 rounded-xl shadow-xl z-50 animate-in fade-in zoom-in-95 duration-100">
-                                        <button
-                                          className="w-full px-4 py-3 text-left text-sm text-zinc-300 hover:bg-zinc-700 hover:text-white transition-colors flex items-center gap-2 rounded-t-xl"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setOpenDropdownLessonId(null);
-                                            handleOpenEditLesson(lesson);
-                                          }}
-                                        >
-                                          ✏️ Editar
-                                        </button>
-                                        <button
-                                          className="w-full px-4 py-3 text-left text-sm text-red-400 hover:bg-red-500/10 hover:text-red-300 transition-colors flex items-center gap-2 rounded-b-xl"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setOpenDropdownLessonId(null);
-                                            handleDeleteLesson(lesson);
-                                          }}
-                                        >
-                                          🗑️ Excluir
-                                        </button>
+
+                                    {openDropdownLessonId === cv.id && (
+                                      <div className="absolute right-0 top-full mt-2 w-48 bg-zinc-800 border border-white/5 rounded-xl shadow-xl z-50 animate-in fade-in zoom-in-95 duration-100">
+                                        {cv.is_legacy ? (
+                                          <>
+                                            <div className="px-4 py-3 text-[0.6875rem] text-amber-400 leading-snug">
+                                              Vídeo da Biblioteca Guiada. A aula permanece — só o vídeo é removido.
+                                            </div>
+                                            <button
+                                              className="w-full px-4 py-3 text-left text-sm text-red-400 hover:bg-red-500/10 hover:text-red-300 transition-colors flex items-center gap-2 rounded-xl"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setOpenDropdownLessonId(null);
+                                                handleRemoveLegacyCourseVideo(cv);
+                                              }}
+                                            >
+                                              🗑️ Remover vídeo (mantém a aula)
+                                            </button>
+                                          </>
+                                        ) : (
+                                          <button
+                                            className="w-full px-4 py-3 text-left text-sm text-red-400 hover:bg-red-500/10 hover:text-red-300 transition-colors flex items-center gap-2 rounded-xl"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setOpenDropdownLessonId(null);
+                                              handleDeleteCourseVideo(cv.id);
+                                            }}
+                                          >
+                                            🗑️ Excluir
+                                          </button>
+                                        )}
                                       </div>
                                     )}
                                   </div>
                                 </div>
-                                {lesson.description && (
-                                  <p className="text-xs text-zinc-500">{lesson.description}</p>
+                                {cv.description && (
+                                  <p className="text-xs text-zinc-500 line-clamp-2">{cv.description}</p>
                                 )}
                                 <div className="flex gap-2 pt-1">
-                                  <button 
-                                    onClick={() => handleOpenEditLesson(lesson)}
-                                    className="flex-1 py-2 rounded-xl bg-zinc-800 text-zinc-400 text-[0.6875rem] font-bold hover:text-white transition-colors border border-white/5"
-                                  >
-                                    Editar
-                                  </button>
-                                  <button 
-                                    onClick={() => handleDeleteLesson(lesson)}
-                                    disabled={deletingLesson}
-                                    className="flex-1 py-2 rounded-xl bg-red-500/10 text-red-500 text-[0.6875rem] font-bold hover:bg-red-500/20 transition-colors border border-red-500/10 disabled:opacity-50 disabled:cursor-not-allowed"
-                                  >
-                                    Excluir
-                                  </button>
+                                  {cv.is_legacy ? (
+                                    <>
+                                      <button
+                                        onClick={() => handleImportLegacyCourseVideo(cv)}
+                                        className="flex-1 min-h-[44px] py-2 px-3 rounded-xl bg-amber-500/10 text-amber-400 text-[0.6875rem] font-bold hover:bg-amber-500/20 transition-colors border border-amber-500/20 text-center"
+                                        title="Cria um registro independente em Meus Cursos; não apaga nem altera a aula da Biblioteca"
+                                      >
+                                        Criar cópia independente
+                                      </button>
+                                      <button
+                                        onClick={() => handleRemoveLegacyCourseVideo(cv)}
+                                        disabled={deletingCourseVideo}
+                                        className="flex-1 min-h-[44px] py-2 px-3 rounded-xl bg-red-500/10 text-red-500 text-[0.6875rem] font-bold hover:bg-red-500/20 transition-colors border border-red-500/20 disabled:opacity-50 disabled:cursor-not-allowed text-center"
+                                        title="Remove apenas o VÍDEO desta aula da Biblioteca (a aula permanece)"
+                                      >
+                                        Remover vídeo
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      onClick={() => handleDeleteCourseVideo(cv.id)}
+                                      disabled={deletingCourseVideo}
+                                      className="flex-1 py-2 rounded-xl bg-red-500/10 text-red-500 text-[0.6875rem] font-bold hover:bg-red-500/20 transition-colors border border-red-500/10 disabled:opacity-50 disabled:cursor-not-allowed"
+                                    >
+                                      Excluir Vídeo
+                                    </button>
+                                  )}
                                 </div>
                               </div>
                             </div>
                           ))}
                         </div>
-                      )}
-                    </div>
-                  ))
-                )}
+                      );
+                    })()}
+                  </section>
+                </div>
               </div>
             </>
           ) : (
@@ -3208,14 +4125,12 @@ export default function TeacherDashboard() {
                       const menuOpen = openMessageMenuId === msg.id;
                       return (
                         <div key={msg.id} className={cn("flex flex-col group relative", isMe ? "items-end" : "items-start")}>
-                          {/* Menu dropdown da mensagem */}
-                          {menuOpen && (
+                          {/* Menu dropdown da mensagem (fixed: não é cortado pelo scroll/header) */}
+                          {menuOpen && messageMenuPos && (
                             <div
                               ref={messageMenuRef}
-                              className={cn(
-                                "absolute z-30 top-0 bg-zinc-800 border border-white/10 rounded-xl shadow-2xl overflow-hidden w-40",
-                                isMe ? "right-0 -translate-y-full -mt-2" : "left-0 -translate-y-full -mt-2"
-                              )}
+                              style={{ top: messageMenuPos.top, right: messageMenuPos.right }}
+                              className="fixed z-[60] bg-zinc-800 border border-white/10 rounded-xl shadow-2xl overflow-hidden w-40"
                             >
                               <button
                                 onClick={() => handleDeleteMessage(msg.id)}
@@ -3236,11 +4151,24 @@ export default function TeacherDashboard() {
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setOpenMessageMenuId(menuOpen ? null : msg.id);
+                                if (menuOpen) {
+                                  setOpenMessageMenuId(null);
+                                  setMessageMenuPos(null);
+                                  return;
+                                }
+                                const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                                const menuH = 48;
+                                const menuW = 160;
+                                const openUp = r.bottom + menuH + 8 > window.innerHeight;
+                                setMessageMenuPos({
+                                  top: openUp ? Math.max(8, r.top - menuH - 8) : r.bottom + 4,
+                                  right: Math.max(8, Math.min(window.innerWidth - menuW, window.innerWidth - r.right)),
+                                });
+                                setOpenMessageMenuId(msg.id);
                               }}
                               className={cn(
-                                "absolute top-2 p-1 rounded-md transition-all opacity-0 group-hover:opacity-100 hover:bg-white/10",
-                                isMe ? "-left-8" : "-right-8"
+                                "absolute p-1 rounded-md transition-all hover:bg-white/10 opacity-100 md:opacity-0 md:group-hover:opacity-100 bg-black/40 md:bg-transparent",
+                                isMe ? "left-1 top-1 md:-left-8 md:top-2" : "right-1 top-1 md:-right-8 md:top-2"
                               )}
                               title="Opções"
                             >
@@ -3440,15 +4368,35 @@ export default function TeacherDashboard() {
                       <Dumbbell size={16} /> Diário de Treino
                       {practiceStatsTeacher.todayDone && <span className="w-2 h-2 rounded-full bg-[#22c55e]" />}
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setStudentLessonsSubTab('historico')}
+                      className={cn(
+                        "px-4 py-2 rounded-t-xl text-sm font-bold transition-colors flex items-center gap-2",
+                        studentLessonsSubTab === 'historico'
+                          ? "bg-[#050505] text-[#3b82f6] border border-[#3b82f6]/30 border-b-transparent"
+                          : "text-zinc-500 hover:text-white"
+                      )}
+                    >
+                      <Clock size={16} /> Histórico
+                    </button>
                   </div>
 
-                  {/* === VISÃO ATUAL: LISTA DE MÓDULOS (view original - 100% intacta) === */}
+                  {/* === VISÃO: MÓDULOS DE "MEUS CURSOS" (course_modules > course_lessons > course_videos) ===
+                       Liberação por aluno (cada vídeo) + revisão do envio do aluno. */}
                   {studentLessonsSubTab === 'modules' && (
                     <div className="flex-1 overflow-y-auto p-4 md:p-8 space-y-4 md:space-y-6">
-                      {modules.map((module) => (
+                      {studentCourseTree.length === 0 && (
+                        <div className="rounded-2xl border border-white/5 bg-zinc-900/20 p-8 text-center text-zinc-500 text-sm">
+                          Nenhum módulo em <span className="font-bold text-zinc-400">Meus Cursos</span> para
+                          {' '}<span className="font-bold text-zinc-400">{selectedStudentInstrument || 'este instrumento'}</span>.
+                          Crie módulos, aulas e vídeos na aba “Meus Cursos”.
+                        </div>
+                      )}
+                      {studentCourseTree.map((module) => (
                         <div key={module.id} className="rounded-2xl border border-white/5 bg-zinc-900/20 overflow-hidden">
-                          <button 
-                            onClick={() => setOpenModules(prev => prev.includes(module.id) ? prev.filter(id => id !== module.id) : [...prev, module.id])}
+                          <button
+                            onClick={() => setStudentCourseOpenModules(prev => prev.includes(module.id) ? prev.filter(id => id !== module.id) : [...prev, module.id])}
                             className="w-full p-4 md:p-5 flex items-center justify-between hover:bg-white/5 transition-colors"
                           >
                             <div className="flex items-center gap-3">
@@ -3457,103 +4405,180 @@ export default function TeacherDashboard() {
                               </div>
                               <span className="font-bold">{module.title}</span>
                             </div>
-                            {openModules.includes(module.id) ? <ChevronUp className="w-5 h-5 text-zinc-500" /> : <ChevronDown className="w-5 h-5 text-zinc-500" />}
+                            {studentCourseOpenModules.includes(module.id) ? <ChevronUp className="w-5 h-5 text-zinc-500" /> : <ChevronDown className="w-5 h-5 text-zinc-500" />}
                           </button>
 
-                        {openModules.includes(module.id) && (
-                          <div className="px-4 md:px-5 pb-4 md:pb-5 grid grid-cols-1 gap-3">
-                            {(module.lessons || []).map((lesson) => (
-                              <div key={lesson.id} className={cn(
-                                "flex flex-col md:flex-row items-start md:items-center justify-between p-4 rounded-xl border transition-all gap-4",
-                                lesson.status === 'approved' && "bg-[#22c55e]/5 border-[#22c55e]/30",
-                                lesson.status === 'pending_review' && "bg-[#eab308]/5 border-[#eab308]/40 shadow-[0_0_15px_rgba(234,179,8,0.1)]",
-                                lesson.status === 'unlocked' && "bg-[#3b82f6]/5 border-[#3b82f6]/30",
-                                lesson.status === 'locked' && "bg-black/40 border-white/5"
-                              )}>
-                                <div className="flex items-center gap-4 w-full md:w-auto flex-1 min-w-0">
-                                  {lesson.has_exercise ? (
-                                    <button
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setSelectedLessonForExercise(lesson);
-                                        setShowStudentExerciseModal(true);
-                                        setStudentExerciseFeedback("");
-                                      }}
-                                      className="w-10 h-10 md:w-12 md:h-12 rounded-lg overflow-hidden flex-shrink-0 relative group bg-black/40"
-                                    >
-                                      <img
-                                        src={lesson.exercise_thumbnail_url || lesson.exercise_video_url ? (lesson.exercise_thumbnail_url || "https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=200") : "https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=200"}
-                                        alt="Envio do Aluno"
-                                        className="w-full h-full object-cover opacity-70 group-hover:opacity-100 transition-opacity"
-                                        onError={(e) => { (e.currentTarget as HTMLImageElement).src = "https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=200"; }}
-                                      />
-                                      <div className="absolute inset-0 flex items-center justify-center bg-black/40 group-hover:bg-black/60 transition-colors">
-                                        <Play className="w-5 h-5 md:w-6 md:h-6 text-white fill-white" />
-                                      </div>
-                                    </button>
-                                  ) : (
-                                    <div className="w-10 h-10 md:w-12 md:h-12 rounded-lg bg-black/40 flex items-center justify-center overflow-hidden relative">
-                                      <Video className="w-4 h-4 md:w-5 md:h-5 text-zinc-600" />
-                                      <div className="absolute inset-0 bg-black/20" />
-                                    </div>
+                          {studentCourseOpenModules.includes(module.id) && (
+                            <div className="px-4 md:px-5 pb-4 md:pb-5 space-y-3">
+                              {module.lessons.length === 0 && (
+                                <p className="text-xs text-zinc-600">Nenhuma aula neste módulo.</p>
+                              )}
+                              {module.lessons.map((lesson) => (
+                                <div
+                                  key={lesson.id}
+                                  className={cn(
+                                    "rounded-xl border p-4 transition-colors",
+                                    lesson.has_exercise && lesson.exercise_status === 'approved' && "border-[#3b82f6]/50 bg-[#3b82f6]/5",
+                                    lesson.has_exercise && lesson.exercise_status === 'rejected' && "border-[#ef4444]/50 bg-[#ef4444]/5",
+                                    lesson.has_exercise && lesson.exercise_status !== 'approved' && lesson.exercise_status !== 'rejected' && "border-[#eab308]/40 bg-[#eab308]/5",
+                                    !lesson.has_exercise && "border-white/5 bg-black/40"
                                   )}
-                                  <div className="flex-1 min-w-0">
-                                    <p className={cn(
-                                      "text-sm font-bold truncate",
-                                      lesson.status === 'locked' ? "text-zinc-500" : "text-white"
-                                    )}>
-                                      {lesson.title}
-                                    </p>
-                                    <div className="flex flex-wrap items-center gap-2 mt-1">
-                                      <span className={cn(
-                                        "text-[0.625rem] font-black uppercase tracking-wider",
-                                        lesson.status === 'approved' && "text-[#22c55e]",
-                                        lesson.status === 'pending_review' && "text-[#eab308]",
-                                        lesson.status === 'unlocked' && "text-[#3b82f6]",
-                                        lesson.status === 'locked' && "text-zinc-600"
-                                      )}>
-                                        {lesson.status === 'approved' && "✅ AULA APROVADA"}
-                                        {lesson.status === 'pending_review' && "🕒 VIDEO ENVIADO"}
-                                        {lesson.status === 'unlocked' && "🔓 LIBERADA"}
-                                        {lesson.status === 'locked' && "🔒 BLOQUEADA"}
-                                      </span>
+                                >
+                                  {/* Revisão do envio do aluno */}
+                                  <div className="flex items-center gap-3 mb-3">
+                                    {lesson.has_exercise ? (
+                                      <button
+                                        onClick={() => setViewStudentSubmission({ title: lesson.title, video_url: lesson.exercise_video_url || null })}
+                                        className="w-11 h-11 md:w-12 md:h-12 rounded-lg overflow-hidden flex-shrink-0 relative group bg-black/40"
+                                      >
+                                        <img
+                                          src={lesson.exercise_thumbnail_url || lesson.exercise_video_url ? (lesson.exercise_thumbnail_url || "https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=200") : "https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=200"}
+                                          alt="Envio do Aluno"
+                                          className="w-full h-full object-cover opacity-70 group-hover:opacity-100 transition-opacity"
+                                          onError={(e) => { (e.currentTarget as HTMLImageElement).src = "https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=200"; }}
+                                        />
+                                        <div className="absolute inset-0 flex items-center justify-center bg-black/40 group-hover:bg-black/60 transition-colors">
+                                          <Play className="w-5 h-5 text-white fill-white" />
+                                        </div>
+                                      </button>
+                                    ) : (
+                                      <div className="w-11 h-11 md:w-12 md:h-12 rounded-lg bg-black/40 flex items-center justify-center overflow-hidden relative flex-shrink-0">
+                                        <Video className="w-4 h-4 md:w-5 md:h-5 text-zinc-600" />
+                                        <div className="absolute inset-0 bg-black/20" />
+                                      </div>
+                                    )}
+                                    <div className="flex-1 min-w-0">
+                                      <p className="text-sm font-bold truncate text-white">{lesson.title}</p>
+                                      <div className="flex flex-wrap items-center gap-2 mt-1">
+                                        <span className={cn(
+                                          "text-[0.625rem] font-black uppercase tracking-wider",
+                                          !lesson.has_exercise && "text-zinc-600",
+                                          lesson.has_exercise && lesson.exercise_status === 'approved' && "text-[#3b82f6]",
+                                          lesson.has_exercise && lesson.exercise_status === 'rejected' && "text-[#ef4444]",
+                                          lesson.has_exercise && lesson.exercise_status !== 'approved' && lesson.exercise_status !== 'rejected' && "text-[#eab308]"
+                                        )}>
+                                          {!lesson.has_exercise && "Aguardando envio do aluno"}
+                                          {lesson.has_exercise && lesson.exercise_status === 'approved' && "✅ Exercício aprovado"}
+                                          {lesson.has_exercise && lesson.exercise_status === 'rejected' && "❌ Reprovado — aluno deve reenviar"}
+                                          {lesson.has_exercise && lesson.exercise_status !== 'approved' && lesson.exercise_status !== 'rejected' && "🕒 Aguardando avaliação"}
+                                        </span>
+                                        {lesson.has_exercise && lesson.exercise_video_url && (
+                                          <button
+                                            onClick={() => setViewStudentSubmission({ title: lesson.title, video_url: lesson.exercise_video_url || null })}
+                                            className="px-2 py-0.5 rounded-full border border-white/20 text-zinc-300 text-[0.625rem] font-bold active:scale-95 transition-transform"
+                                          >
+                                            Ver envio
+                                          </button>
+                                        )}
+                                      </div>
                                       {lesson.has_exercise && (
-                                        <button
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setSelectedLessonForExercise(lesson);
-                                            setShowStudentExerciseModal(true);
-                                            setStudentExerciseFeedback("");
-                                          }}
-                                          className="px-2 py-0.5 rounded-full border border-[#eab308]/50 text-[#eab308] text-[0.625rem] font-bold active:scale-95 transition-transform"
-                                        >
-                                          Ver treino
-                                        </button>
+                                        <div className="flex flex-wrap items-center gap-2 mt-2">
+                                          <button
+                                            onClick={() => setCourseExerciseStatus(lesson, 'approved')}
+                                            disabled={lesson.exercise_status === 'approved'}
+                                            className={cn(
+                                              "px-3 py-1.5 rounded-lg text-[0.6875rem] font-bold active:scale-95 transition-all",
+                                              lesson.exercise_status === 'approved'
+                                                ? "bg-[#3b82f6] text-white cursor-default"
+                                                : "border border-[#3b82f6]/60 text-[#3b82f6] hover:bg-[#3b82f6]/10"
+                                            )}
+                                          >
+                                            ✅ Aprovar
+                                          </button>
+                                          <button
+                                            onClick={() => setCourseExerciseStatus(lesson, 'rejected')}
+                                            disabled={lesson.exercise_status === 'rejected'}
+                                            className={cn(
+                                              "px-3 py-1.5 rounded-lg text-[0.6875rem] font-bold active:scale-95 transition-all",
+                                              lesson.exercise_status === 'rejected'
+                                                ? "bg-[#ef4444] text-white cursor-default"
+                                                : "border border-[#ef4444]/60 text-[#ef4444] hover:bg-[#ef4444]/10"
+                                            )}
+                                          >
+                                            ❌ Reprovar
+                                          </button>
+                                        </div>
+                                      )}
+                                      {lesson.has_exercise && (
+                                        <div className="mt-2 space-y-2">
+                                          <textarea
+                                            value={courseFeedbackDrafts[lesson.id] ?? lesson.exercise_feedback ?? ''}
+                                            onChange={(e) => setCourseFeedbackDrafts(prev => ({ ...prev, [lesson.id]: e.target.value }))}
+                                            placeholder="Feedback para o aluno (só texto)..."
+                                            rows={2}
+                                            className="w-full bg-zinc-800/60 border border-white/5 rounded-lg p-2.5 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#3b82f6]/40 resize-none"
+                                          />
+                                          <button
+                                            onClick={() => {
+                                              const val = (courseFeedbackDrafts[lesson.id] ?? lesson.exercise_feedback ?? '').trim();
+                                              setCourseExerciseStatus(lesson, undefined, val);
+                                            }}
+                                            disabled={savingCourseFeedbackId === lesson.id}
+                                            className={cn(
+                                              "px-3 py-1.5 rounded-lg text-[0.6875rem] font-bold active:scale-95 transition-all inline-flex items-center gap-1.5",
+                                              courseFeedbackSavedId === lesson.id
+                                                ? "bg-[#22c55e]/15 text-[#22c55e] border border-[#22c55e]/40"
+                                                : savingCourseFeedbackId === lesson.id
+                                                  ? "bg-zinc-800 text-zinc-500 cursor-wait"
+                                                  : "bg-[#3b82f6]/15 text-[#3b82f6] border border-[#3b82f6]/40 hover:bg-[#3b82f6]/25"
+                                            )}
+                                          >
+                                            {courseFeedbackSavedId === lesson.id
+                                              ? <CheckCircle2 className="w-3.5 h-3.5" />
+                                              : savingCourseFeedbackId === lesson.id
+                                                ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                                : <Save className="w-3.5 h-3.5" />}
+                                            {courseFeedbackSavedId === lesson.id ? 'Salvo!' : 'Salvar feedback'}
+                                          </button>
+                                        </div>
                                       )}
                                     </div>
                                   </div>
-                                </div>
 
-                                <div className="flex items-center gap-4 w-full md:w-auto">
-                                  <button
-                                    onClick={() => toggleLessonLock(lesson.id, lesson.is_locked)}
-                                    className={cn(
-                                      "w-12 h-6 rounded-full relative transition-all duration-300 flex-shrink-0",
-                                      lesson.is_locked ? "bg-zinc-800" : "bg-[#22c55e]"
-                                    )}
-                                  >
-                                    <div className={cn(
-                                      "absolute top-1 w-4 h-4 rounded-full bg-white transition-all duration-300 shadow-sm",
-                                      lesson.is_locked ? "left-1" : "left-7"
-                                    )} />
-                                  </button>
+                                  {/* Vídeos da aula + liberação por aluno */}
+                                  {lesson.videos.length === 0 ? (
+                                    <p className="text-xs text-zinc-600 pl-1">Nenhum vídeo nesta aula. Adicione em “Meus Cursos”.</p>
+                                  ) : (
+                                    <div className="space-y-2">
+                                      {lesson.videos.map((video) => (
+                                        <div key={video.id} className="flex items-center justify-between gap-3 p-3 rounded-lg bg-zinc-900/40 border border-white/5">
+                                          <div className="flex items-center gap-3 min-w-0">
+                                            <Video className="w-4 h-4 text-zinc-500 flex-shrink-0" />
+                                            <span className={cn(
+                                              "text-[0.8125rem] font-medium truncate",
+                                              video.is_released ? "text-white" : "text-zinc-500"
+                                            )}>
+                                              {video.title}
+                                            </span>
+                                            <span className={cn(
+                                              "text-[0.625rem] font-black uppercase tracking-wider flex-shrink-0",
+                                              video.is_released ? "text-[#22c55e]" : "text-zinc-600"
+                                            )}>
+                                              {video.is_released ? "🔓 Liberado" : "🔒 Bloqueado"}
+                                            </span>
+                                          </div>
+                                          <button
+                                            onClick={() => toggleCourseVideoRelease(video.id, video.is_released)}
+                                            className={cn(
+                                              "w-12 h-6 rounded-full relative transition-all duration-300 flex-shrink-0",
+                                              video.is_released ? "bg-[#22c55e]" : "bg-zinc-800"
+                                            )}
+                                          >
+                                            <div className={cn(
+                                              "absolute top-1 w-4 h-4 rounded-full bg-white transition-all duration-300 shadow-sm",
+                                              video.is_released ? "left-7" : "left-1"
+                                            )} />
+                                          </button>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
                     </div>
                   )}
 
@@ -3903,6 +4928,105 @@ export default function TeacherDashboard() {
                     </div>
                   )}
 
+                  {/* === VISÃO: HISTÓRICO DO ALUNO (linha do tempo de envios/aprovações) === */}
+                  {studentLessonsSubTab === 'historico' && (
+                    <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-5 bg-[#050505]">
+                      <div className="rounded-2xl border border-[#3b82f6]/15 bg-gradient-to-br from-[#050b18]/60 via-zinc-900/30 to-black overflow-hidden">
+                        <div className="p-4 md:p-5 border-b border-white/5 flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-xl bg-[#3b82f6]/15 flex items-center justify-center">
+                            <Clock className="w-5 h-5 text-[#3b82f6]" />
+                          </div>
+                          <div>
+                            <h4 className="font-bold text-white">Histórico do Aluno</h4>
+                            <p className="text-xs text-zinc-500">Linha do tempo de {selectedStudent?.full_name}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => fetchStudentHistory(selectedStudent, true)}
+                            className="ml-auto w-9 h-9 rounded-lg border border-white/10 bg-zinc-900 text-zinc-400 hover:text-white hover:bg-zinc-800 flex items-center justify-center transition-all active:scale-95"
+                            title="Atualizar"
+                          >
+                            <Loader2 size={16} className={cn(studentHistoryLoading && 'animate-spin')} />
+                          </button>
+                        </div>
+
+                        {studentHistoryLoading && !studentHistory.length ? (
+                          <div className="flex items-center gap-3 text-sm text-zinc-400 py-10 justify-center">
+                            <Loader2 className="animate-spin" size={20} /> Carregando histórico...
+                          </div>
+                        ) : !studentHistory.length ? (
+                          <div className="p-10 text-center">
+                            <Clock className="w-10 h-10 text-zinc-700 mx-auto mb-3" />
+                            <p className="text-zinc-500 font-bold">Nenhum envio registrado ainda</p>
+                            <p className="text-zinc-600 text-xs mt-1">Quando o aluno enviar um exercício, ele aparecerá aqui.</p>
+                          </div>
+                        ) : (
+                          <div className="divide-y divide-white/5">
+                            {studentHistory.map((item) => {
+                              const st = (item.status || 'submitted').toLowerCase();
+                              const dt = item.reviewed_at || item.submitted_at;
+                              let dataStr = '';
+                              if (dt) {
+                                const d = new Date(dt);
+                                if (!Number.isNaN(d.getTime())) {
+                                  dataStr = `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+                                }
+                              }
+                              return (
+                                <div key={item.id} className="p-4 md:p-5 hover:bg-white/[0.02] transition-colors">
+                                  <div className="flex items-start gap-4">
+                                    <div className={cn(
+                                      "w-11 h-11 rounded-xl border flex items-center justify-center flex-shrink-0",
+                                      st === 'approved' && "bg-[#3b82f6]/10 border-[#3b82f6]/20",
+                                      st === 'rejected' && "bg-[#ef4444]/10 border-[#ef4444]/20",
+                                      st !== 'approved' && st !== 'rejected' && "bg-[#eab308]/10 border-[#eab308]/20"
+                                    )}>
+                                      {st === 'approved' && <CheckCircle2 className="w-5 h-5 text-[#3b82f6]" />}
+                                      {st === 'rejected' && <X className="w-5 h-5 text-[#ef4444]" />}
+                                      {st !== 'approved' && st !== 'rejected' && <Clock className="w-5 h-5 text-[#eab308]" />}
+                                    </div>
+                                    <div className="flex-1 min-w-0">
+                                      <div className="flex items-center gap-2 flex-wrap mb-1">
+                                        <span className="text-white font-bold text-sm break-words">{item.title}</span>
+                                        <span className={cn(
+                                          "px-2 py-0.5 rounded-full text-[0.6875rem] font-black uppercase tracking-wider border",
+                                          st === 'approved' && "bg-[#3b82f6]/10 text-[#3b82f6] border-[#3b82f6]/20",
+                                          st === 'rejected' && "bg-[#ef4444]/10 text-[#ef4444] border-[#ef4444]/20",
+                                          st !== 'approved' && st !== 'rejected' && "bg-[#eab308]/10 text-[#eab308] border-[#eab308]/20"
+                                        )}>
+                                          {st === 'approved' ? 'Aprovado' : st === 'rejected' ? 'Reprovado' : 'Aguardando'}
+                                        </span>
+                                      </div>
+                                      {dataStr && <p className="text-zinc-500 text-xs">{dataStr}</p>}
+                                      {item.feedback && (
+                                        <div className={cn(
+                                          "mt-2 flex items-start gap-2 text-xs rounded-lg p-2.5 border",
+                                          st === 'rejected' ? "text-[#ef4444] border-[#ef4444]/25 bg-[#ef4444]/5" : "text-[#3b82f6] border-[#3b82f6]/25 bg-[#3b82f6]/5"
+                                        )}>
+                                          <MessageCircle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+                                          <span className="whitespace-pre-wrap break-words leading-snug">{item.feedback}</span>
+                                        </div>
+                                      )}
+                                      {item.video_url && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setViewStudentSubmission({ title: item.title, video_url: item.video_url || null })}
+                                          className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-white/20 text-zinc-300 text-[0.6875rem] font-bold active:scale-95 transition-transform"
+                                        >
+                                          <Play className="w-3 h-3 fill-current" /> Ver envio
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                 </div>
               )}
             </div>
@@ -3917,6 +5041,30 @@ export default function TeacherDashboard() {
           </div>
         )}
       </main>
+
+      {/* Modal: Visualizar ENVIO do aluno (Meus Cursos — somente leitura) */}
+      {viewStudentSubmission && (
+        <div className="fixed inset-0 z-[130] bg-black flex flex-col">
+          <div className="flex items-center justify-between px-4 py-3 bg-black/80 border-b border-white/5">
+            <h3 className="text-white font-bold truncate">{viewStudentSubmission.title}</h3>
+            <button onClick={() => setViewStudentSubmission(null)} className="p-2 active:scale-95 transition-transform">
+              <X className="w-6 h-6 text-white" />
+            </button>
+          </div>
+          <div className="flex-1 flex items-center justify-center bg-black">
+            {viewStudentSubmission.video_url ? (
+              <video
+                src={viewStudentSubmission.video_url}
+                controls
+                className="w-full h-full max-h-[80vh] object-contain"
+                playsInline
+              />
+            ) : (
+              <div className="text-zinc-400 text-center p-8">Sem vídeo disponível para este envio.</div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Modal: Visualizar Exercicio do Aluno + Aprovar + Feedback */}
       {showStudentExerciseModal && selectedLessonForExercise && (
@@ -4152,18 +5300,18 @@ export default function TeacherDashboard() {
       {/* Modal de Edição de Aluno */}
       {showEditStudentModal && editingStudent && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[100] flex items-center justify-center p-6">
-          <div className="w-full max-w-md bg-zinc-900 rounded-[2.5rem] border border-white/5 p-8 shadow-2xl animate-in zoom-in-95 duration-200">
-            <div className="flex justify-between items-center mb-8">
+          <div className="w-full max-w-md bg-zinc-900 rounded-[2.5rem] border border-white/5 shadow-2xl animate-in zoom-in-95 duration-200 max-h-[90dvh] overflow-y-auto">
+            <div className="sticky top-0 z-10 bg-zinc-900/95 backdrop-blur rounded-t-[2.5rem] px-8 pt-8 pb-4 flex justify-between items-center border-b border-white/5">
               <div>
                 <h2 className="text-2xl font-bold text-white">Editar Aluno</h2>
                 <p className="text-zinc-500 text-sm">Atualize os dados do aluno.</p>
               </div>
-              <button onClick={() => { setShowEditStudentModal(false); setEditingStudent(null); }} className="w-10 h-10 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white transition-colors">
+              <button type="button" onClick={() => { setShowEditStudentModal(false); setEditingStudent(null); }} className="w-10 h-10 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white transition-colors">
                 <X size={20}/>
               </button>
             </div>
 
-            <form onSubmit={handleEditStudent} className="flex flex-col gap-4">
+            <form onSubmit={handleEditStudent} className="flex flex-col gap-4 px-8 pb-8 pt-6">
               <div className="space-y-1">
                 <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Nome Completo</label>
                 <input 
@@ -4212,10 +5360,78 @@ export default function TeacherDashboard() {
                 </div>
               </div>
 
+              {/* Login do aluno */}
+              <div className="mt-2 pt-4 border-t border-white/5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-zinc-400 uppercase tracking-wide">Login do Aluno</span>
+                  {loadingCredentials && <Loader2 className="animate-spin text-zinc-500" size={14} />}
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Usuário de Login</label>
+                  <input 
+                    placeholder="Ex: joao.silva" 
+                    value={editStudentUsername}
+                    onChange={e => setEditStudentUsername(e.target.value)}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between ml-4">
+                    <label className="text-[0.625rem] font-bold text-zinc-500 uppercase">Redefinir Senha</label>
+                    <button
+                      type="button"
+                      onClick={() => { setShowEditPassword(v => !v); setEditStudentPassword(""); }}
+                      className="text-[0.625rem] font-bold text-[#22c55e] uppercase"
+                    >
+                      {showEditPassword ? "Cancelar" : "Definir nova senha"}
+                    </button>
+                  </div>
+                  {showEditPassword && (
+                    <input 
+                      type="text"
+                      placeholder="Digite a nova senha" 
+                      value={editStudentPassword}
+                      onChange={e => setEditStudentPassword(e.target.value)}
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                    />
+                  )}
+                  <p className="text-[0.625rem] text-zinc-600 ml-4">A senha atual não pode ser exibida (é criptografada). Você só pode definir uma nova.</p>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Data de Entrada</label>
+                  <div className="w-full h-14 bg-zinc-800/30 border border-white/5 px-6 rounded-2xl text-sm text-zinc-400 flex items-center">
+                    {editStudentCreatedAt
+                      ? new Date(editStudentCreatedAt).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' })
+                      : '—'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Observações internas */}
+              <div className="space-y-1">
+                <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Observações Internas</label>
+                <textarea 
+                  placeholder="Anotações visíveis apenas para você (ex: objetivos, dificuldades, combinados)." 
+                  value={editStudentNotes}
+                  onChange={e => setEditStudentNotes(e.target.value)}
+                  rows={3}
+                  className="w-full bg-zinc-800/50 border border-white/5 px-6 py-4 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors resize-none"
+                />
+              </div>
+
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full h-14 rounded-2xl font-bold text-white transition-all active:scale-[0.98] mt-4 flex items-center justify-center bg-gradient-to-r from-[#22c55e] to-[#16a34a] shadow-lg shadow-green-500/10"
+                className="w-full h-14 rounded-2xl font-bold text-white transition-all active:scale-[0.98] mt-4 flex items-center justify-center bg-gradient-to-r from-[#22c55e] to-[#16a34a] shadow-lg shadow-green-500/10 disabled:opacity-60"
               >
                 {loading ? <Loader2 className="animate-spin" size={20} /> : "SALVAR ALTERAÇÕES"}
               </button>
@@ -4265,13 +5481,13 @@ export default function TeacherDashboard() {
       {/* Modal de Editar Curso */}
       {showEditCourseModal && editingCourse && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[100] flex items-center justify-center p-6">
-          <div className="w-full max-w-md bg-zinc-900 rounded-[2.5rem] border border-white/5 p-8 shadow-2xl animate-in zoom-in-95 duration-200">
-            <div className="flex justify-between items-center mb-8">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-zinc-900 rounded-[2.5rem] border border-white/5 p-8 shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="flex justify-between items-center mb-8 shrink-0 sticky top-0 bg-zinc-900 -mt-2 pt-2 pb-3 z-10">
               <div>
                 <h2 className="text-2xl font-bold text-white">Editar Curso</h2>
                 <p className="text-zinc-500 text-sm">Altere o nome do curso e gerencie módulos.</p>
               </div>
-              <button onClick={() => { setShowEditCourseModal(false); setEditingCourse(null); }} className="w-10 h-10 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white transition-colors">
+              <button onClick={() => { setShowEditCourseModal(false); setEditingCourse(null); }} className="w-10 h-10 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white transition-colors shrink-0">
                 <X size={20}/>
               </button>
             </div>
@@ -4308,7 +5524,10 @@ export default function TeacherDashboard() {
                     <div key={module.id} className="flex items-center justify-between p-3 rounded-xl bg-zinc-800/50 border border-white/5">
                       <span className="text-sm text-white">{module.title}</span>
                       <button
+                        type="button"
+                        onClick={() => handleDeleteCourseModule(module)}
                         className="p-2 text-zinc-500 hover:text-red-500 transition-colors"
+                        title="Apagar este módulo"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -4332,13 +5551,13 @@ export default function TeacherDashboard() {
       {/* Modal de Adicionar Módulo */}
       {showAddModuleModal && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[100] flex items-center justify-center p-6">
-          <div className="w-full max-w-md bg-zinc-900 rounded-[2.5rem] border border-white/5 p-8 shadow-2xl animate-in zoom-in-95 duration-200">
-            <div className="flex justify-between items-center mb-8">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-zinc-900 rounded-[2.5rem] border border-white/5 p-8 shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="flex justify-between items-center mb-8 shrink-0 sticky top-0 bg-zinc-900 -mt-2 pt-2 pb-3 z-10">
               <div>
                 <h2 className="text-2xl font-bold text-white">Novo Módulo</h2>
                 <p className="text-zinc-500 text-sm">Adicione um novo módulo ao curso.</p>
               </div>
-              <button onClick={() => setShowAddModuleModal(false)} className="w-10 h-10 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white transition-colors">
+              <button onClick={() => setShowAddModuleModal(false)} className="w-10 h-10 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white transition-colors shrink-0">
                 <X size={20}/>
               </button>
             </div>
@@ -4392,6 +5611,68 @@ export default function TeacherDashboard() {
         </div>
       )}
 
+      {/* Modal de Nova Aula PRÓPRIA do Curso */}
+      {showAddCourseLessonModal && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[100] flex items-center justify-center p-6">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-zinc-900 rounded-[2.5rem] border border-white/5 p-8 shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="flex justify-between items-center mb-8 shrink-0 sticky top-0 bg-zinc-900 -mt-2 pt-2 pb-3 z-10">
+              <div>
+                <h2 className="text-2xl font-bold text-white">Nova Aula</h2>
+                <p className="text-zinc-500 text-sm">Título e descrição que o aluno vai ver.</p>
+              </div>
+              <button onClick={() => setShowAddCourseLessonModal(false)} className="w-10 h-10 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white transition-colors shrink-0">
+                <X size={20}/>
+              </button>
+            </div>
+
+            <form onSubmit={handleAddCourseLesson} className="flex flex-col gap-4">
+              <div className="space-y-1">
+                <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Módulo</label>
+                <select
+                  value={courseLessonModuleId}
+                  onChange={e => setCourseLessonModuleId(e.target.value)}
+                  required
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors appearance-none"
+                >
+                  <option value="">Selecione um módulo</option>
+                  {courseModules.map((m) => (
+                    <option key={m.id} value={m.id}>{m.title}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Título da Aula</label>
+                <input
+                  placeholder="Ex: Aula 1 - Postura e palhetada"
+                  value={courseLessonTitle}
+                  onChange={e => setCourseLessonTitle(e.target.value)}
+                  required
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Descrição (opcional)</label>
+                <textarea
+                  placeholder="Breve descrição do que o aluno vai estudar..."
+                  value={courseLessonDescription}
+                  onChange={e => setCourseLessonDescription(e.target.value)}
+                  rows={3}
+                  className="w-full bg-zinc-800/50 border border-white/5 px-6 py-4 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors resize-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full h-14 rounded-2xl font-bold text-white transition-all active:scale-[0.98] mt-4 flex items-center justify-center bg-gradient-to-r from-[#22c55e] to-[#16a34a] shadow-lg shadow-green-500/10"
+              >
+                {loading ? <Loader2 className="animate-spin" size={20} /> : "ADICIONAR AULA"}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Modal de Reprodução de Vídeo */}
       {selectedLessonForModal && (
         <div className="fixed inset-0 bg-black/90 backdrop-blur-md z-[100] flex items-center justify-center p-4">
@@ -4425,8 +5706,8 @@ export default function TeacherDashboard() {
       {/* Modal de Upload de Vídeo */}
       {showUploadModal && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[100] flex items-center justify-center p-6">
-          <div className="w-full max-w-md bg-zinc-900 rounded-[2.5rem] border border-white/5 p-8 shadow-2xl animate-in zoom-in-95 duration-200">
-            <div className="flex justify-between items-center mb-8">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-zinc-900 rounded-[2.5rem] border border-white/5 p-8 shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="flex justify-between items-center mb-8 shrink-0 sticky top-0 bg-zinc-900 -mt-2 pt-2 pb-3 z-10">
               <div>
                 <h2 className="text-2xl font-bold text-white">Novo Vídeo de Aula</h2>
                 <p className="text-zinc-500 text-sm">Preencha os dados e envie o vídeo.</p>
@@ -4439,19 +5720,19 @@ export default function TeacherDashboard() {
             <form onSubmit={handleUploadVideo} className="flex flex-col gap-4">
               <div className="space-y-1">
                 <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Título do Vídeo</label>
-                <input 
-                  placeholder="Ex: Postura Correta para Tocar" 
+                <input
+                  placeholder="Ex: Postura Correta para Tocar"
                   value={videoTitle}
                   onChange={e => setVideoTitle(e.target.value)}
                   required
                   className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
                 />
               </div>
-              
+
               <div className="space-y-1">
                 <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Descrição (opcional)</label>
-                <textarea 
-                  placeholder="Breve descrição do vídeo..." 
+                <textarea
+                  placeholder="Breve descrição do vídeo..."
                   value={videoDescription}
                   onChange={e => setVideoDescription(e.target.value)}
                   rows={3}
@@ -4460,24 +5741,114 @@ export default function TeacherDashboard() {
               </div>
 
               <div className="space-y-1">
-                <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Módulo</label>
-                <select 
-                  value={selectedModule}
-                  onChange={e => setSelectedModule(e.target.value)}
-                  required
+                <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Curso (opcional)</label>
+                <select
+                  value={selectedCourseForUpload || selectedCourse?.id || ''}
+                  onChange={e => setSelectedCourseForUpload(e.target.value || null)}
                   className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors appearance-none"
                 >
-                  <option value="">Selecione um módulo</option>
-                  {courseModules.map((module) => (
-                    <option key={module.id} value={module.id}>{module.title}</option>
+                  <option value="">— Nenhum / Geral —</option>
+                  {courses.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Aluno (opcional — vídeo específico)</label>
+                <select
+                  value={selectedStudentForUpload || selectedStudent?.id || ''}
+                  onChange={e => setSelectedStudentForUpload(e.target.value || null)}
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors appearance-none"
+                >
+                  <option value="">— Nenhum / para todos —</option>
+                  {students.map((s) => (
+                    <option key={s.id} value={s.id}>{s.full_name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="bg-zinc-800/30 border border-white/10 rounded-3xl p-5 space-y-4">
+                <div className="flex items-center gap-2">
+                  <span className="text-lg">🔗</span>
+                  <h3 className="font-bold text-sm text-white">Associação opcional com Biblioteca Guiada</h3>
+                </div>
+                <p className="text-[0.6875rem] text-zinc-500 -mt-2 ml-7">Selecione para vincular o vídeo a uma aula da biblioteca (opcional).</p>
+
+                <div className="space-y-1">
+                  <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Instrumento (Opcional)</label>
+                  <select
+                    value={uploadAssocInstrumentId || ''}
+                    onChange={e => setUploadAssocInstrumentId(e.target.value || null)}
+                    className="w-full h-12 bg-zinc-900/70 border border-white/5 px-5 rounded-xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors appearance-none"
+                  >
+                    <option value="">— Não associar —</option>
+                    {uploadAssocInstruments.map((inst) => (
+                      <option key={inst.id} value={inst.id}>{inst.emoji ? `${inst.emoji} ` : ''}{inst.name}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Módulo</label>
+                  <select
+                    value={uploadAssocModuleId || ''}
+                    onChange={e => setUploadAssocModuleId(e.target.value || null)}
+                    disabled={!uploadAssocInstrumentId}
+                    className="w-full h-12 bg-zinc-900/70 border border-white/5 px-5 rounded-xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors appearance-none disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <option value="">{uploadAssocInstrumentId ? 'Selecione um módulo' : 'Selecione o instrumento antes'}</option>
+                    {uploadAssocModules.map((m) => (
+                      <option key={m.id} value={m.id}>{m.order ? `Módulo ${m.order} — ` : ''}{m.title}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Aula</label>
+                  <select
+                    value={uploadAssocLessonId || ''}
+                    onChange={e => setUploadAssocLessonId(e.target.value || null)}
+                    disabled={!uploadAssocModuleId}
+                    className="w-full h-12 bg-zinc-900/70 border border-white/5 px-5 rounded-xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors appearance-none disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <option value="">{uploadAssocModuleId ? 'Selecione uma aula' : 'Selecione o módulo antes'}</option>
+                    {uploadAssocLessons.map((l) => (
+                      <option key={l.id} value={l.id}>{l.order ? `Aula ${l.order} — ` : ''}{l.title}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Vínculo OPCIONAL com uma AULA PRÓPRIA do curso (course_lessons) */}
+              <div className="space-y-1">
+                <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">
+                  Vincular à aula do curso (opcional)
+                </label>
+                <select
+                  value={uploadAssocCourseLessonId || ''}
+                  onChange={e => setUploadAssocCourseLessonId(e.target.value || null)}
+                  disabled={courseLessons.length === 0}
+                  className="w-full h-12 bg-zinc-900/70 border border-white/5 px-5 rounded-xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors appearance-none disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <option value="">
+                    {courseLessons.length === 0 ? 'Nenhuma aula neste curso ainda' : 'Sem vínculo'}
+                  </option>
+                  {courseLessons.map((cl) => {
+                    const mod = courseModules.find(m => m.id === cl.module_id);
+                    return (
+                      <option key={cl.id} value={cl.id}>
+                        {mod ? `${mod.title} — ` : ''}{cl.title}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
               <div className="space-y-1">
                 <label className="text-[0.625rem] font-bold text-zinc-500 uppercase ml-4">Arquivo de Vídeo</label>
                 <div className="relative">
-                  <input 
+                  <input
                     type="file"
                     accept="video/*"
                     onChange={e => setSelectedVideoFile(e.target.files ? e.target.files[0] : null)}
@@ -4487,7 +5858,6 @@ export default function TeacherDashboard() {
                 </div>
               </div>
 
-              {/* Barra de Progresso do Upload */}
               {uploading && (
                 <div className="space-y-2 mt-2">
                   <div className="flex justify-between text-sm">
@@ -4495,7 +5865,7 @@ export default function TeacherDashboard() {
                     <span className="text-[#22c55e] font-bold">{uploadProgress}%</span>
                   </div>
                   <div className="w-full h-3 bg-zinc-800 rounded-full overflow-hidden">
-                    <div 
+                    <div
                       className="h-full bg-gradient-to-r from-[#22c55e] to-[#16a34a] transition-all duration-300 ease-out"
                       style={{ width: `${uploadProgress}%` }}
                     />
@@ -4505,7 +5875,7 @@ export default function TeacherDashboard() {
 
               <button
                 type="submit"
-                disabled={uploading || !selectedVideoFile || !selectedModule}
+                disabled={uploading || !selectedVideoFile || !videoTitle.trim()}
                 className="w-full h-14 rounded-2xl font-bold text-white transition-all active:scale-[0.98] mt-4 flex items-center justify-center bg-gradient-to-r from-[#22c55e] to-[#16a34a] shadow-lg shadow-green-500/10 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {uploading ? <Loader2 className="animate-spin" size={20} /> : "ENVIAR VÍDEO"}

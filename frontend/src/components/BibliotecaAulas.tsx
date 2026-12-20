@@ -20,9 +20,32 @@ import {
   Sparkles,
   Layers3,
   CircleDot,
+  MoreVertical,
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { apiFetch, apiAlert, API_BASE_URL } from "@/lib/api";
+import {
+  DndContext,
+  closestCenter,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  DragEndEvent,
+  DragOverlay,
+  DragStartEvent,
+  useDraggable,
+  useDroppable,
+  defaultDropAnimationSideEffects,
+  pointerWithin,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  useSortable,
+  verticalListSortingStrategy,
+  arrayMove,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 
 // ==============================
 // TYPES
@@ -75,6 +98,456 @@ const INSTRUMENTOS_FIXOS = [
   { name: "Ukulele", emoji: "🎵" },
 ];
 
+function ModuleMenuDropdown({
+  mod,
+  idxMod,
+  modulesTotal,
+  onClose,
+  onMoveToPosition,
+}: {
+  mod: ModuleRow;
+  idxMod: number;
+  modulesTotal: number;
+  onClose: () => void;
+  onMoveToPosition: (modId: string, newIdx: number) => void;
+}) {
+  return (
+    <div className="absolute right-0 top-full mt-1 z-50 min-w-[200px] rounded-xl border border-white/10 bg-[#111111] shadow-2xl p-1.5 space-y-0.5">
+      <div className="flex items-center justify-between px-2 py-1 mb-1">
+        <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Mover módulo</div>
+        <button
+          onClick={(e) => { e.stopPropagation(); onClose(); }}
+          className="w-6 h-6 inline-flex items-center justify-center rounded-md hover:bg-white/10 text-zinc-400 hover:text-white"
+        >
+          <X className="w-3 h-3" />
+        </button>
+      </div>
+      {idxMod > 0 && (
+        <button
+          onClick={(e) => { e.stopPropagation(); onMoveToPosition(mod.id, 0); }}
+          className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-zinc-200 hover:bg-white/5 hover:text-white"
+        >
+          ⬆ Mover para primeira posição
+        </button>
+      )}
+      {idxMod < modulesTotal - 1 && (
+        <button
+          onClick={(e) => { e.stopPropagation(); onMoveToPosition(mod.id, modulesTotal - 1); }}
+          className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-zinc-200 hover:bg-white/5 hover:text-white"
+        >
+          ⬇ Mover para última posição
+        </button>
+      )}
+      <div className="border-t border-white/5 my-1" />
+      <div className="max-h-[180px] overflow-y-auto space-y-0.5 px-1">
+        {Array.from({ length: modulesTotal }).map((_, i) => {
+          const same = i === idxMod;
+          return (
+            <button
+              key={i}
+              disabled={same}
+              onClick={(e) => { e.stopPropagation(); onMoveToPosition(mod.id, i); }}
+              className={cn(
+                "w-full text-left px-2 py-1.5 rounded-md text-xs transition",
+                same
+                  ? "text-zinc-500 bg-white/[0.02] cursor-default"
+                  : "text-zinc-200 hover:bg-[#22c55e]/10 hover:text-[#22c55e]"
+              )}
+            >
+              Mover para posição <span className="font-bold">#{i + 1}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function LessonMenuDropdown({
+  lesson,
+  moduleId,
+  idxLess,
+  lessonsTotal,
+  allModules,
+  onClose,
+  onMoveUp,
+  onMoveDown,
+  onMoveToPosition,
+  onMoveToModule,
+}: {
+  lesson: LessonRow;
+  moduleId: string;
+  idxLess: number;
+  lessonsTotal: number;
+  allModules: ModuleRow[];
+  onClose: () => void;
+  onMoveUp: (lid: string) => void;
+  onMoveDown: (lid: string) => void;
+  onMoveToPosition: (lid: string, pos1Based: number) => void;
+  onMoveToModule: (lid: string, targetModId: string) => void;
+}) {
+  const otherModules = allModules.filter((m) => m.id !== moduleId);
+  return (
+    <div className="absolute right-0 top-full mt-1 z-50 min-w-[200px] rounded-xl border border-white/10 bg-[#111111] shadow-2xl p-1.5 space-y-0.5">
+      <div className="flex items-center justify-between px-2 py-1 mb-1">
+        <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Mover aula</div>
+        <button
+          onClick={(e) => { e.stopPropagation(); onClose(); }}
+          className="w-6 h-6 inline-flex items-center justify-center rounded-md hover:bg-white/10 text-zinc-400 hover:text-white"
+        >
+          <X className="w-3 h-3" />
+        </button>
+      </div>
+      {idxLess > 0 && (
+        <button
+          onClick={(e) => { e.stopPropagation(); onMoveUp(lesson.id); }}
+          className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-zinc-200 hover:bg-white/5 hover:text-white"
+        >
+          ↑ Mover 1 posição acima
+        </button>
+      )}
+      {idxLess < lessonsTotal - 1 && (
+        <button
+          onClick={(e) => { e.stopPropagation(); onMoveDown(lesson.id); }}
+          className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-zinc-200 hover:bg-white/5 hover:text-white"
+        >
+          ↓ Mover 1 posição abaixo
+        </button>
+      )}
+      {lessonsTotal > 1 && (
+        <>
+          <div className="border-t border-white/5 my-1" />
+          <div className="max-h-[140px] overflow-y-auto space-y-0.5 px-1">
+            {Array.from({ length: lessonsTotal }).map((_, i) => {
+              const same = i === idxLess;
+              return (
+                <button
+                  key={i}
+                  disabled={same}
+                  onClick={(e) => { e.stopPropagation(); onMoveToPosition(lesson.id, i + 1); }}
+                  className={cn(
+                    "w-full text-left px-2 py-1.5 rounded-md text-xs transition",
+                    same
+                      ? "text-zinc-500 bg-white/[0.02] cursor-default"
+                      : "text-zinc-200 hover:bg-[#f97316]/10 hover:text-[#f97316]"
+                  )}
+                >
+                  Mover para posição <span className="font-bold">#{i + 1}</span>
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+      {otherModules.length > 0 && (
+        <>
+          <div className="border-t border-white/5 my-1" />
+          <div className="px-2 py-1">
+            <div className="text-[10px] uppercase font-bold tracking-wider text-zinc-500 mb-1">Mover para outro módulo</div>
+          </div>
+          <div className="max-h-[140px] overflow-y-auto space-y-0.5 px-1">
+            {otherModules.map((m) => (
+              <button
+                key={m.id}
+                onClick={(e) => { e.stopPropagation(); onMoveToModule(lesson.id, m.id); }}
+                className="w-full text-left px-2 py-1.5 rounded-md text-xs text-zinc-200 hover:bg-[#22c55e]/10 hover:text-[#22c55e] truncate"
+                title={`${m.title}`}
+              >
+                📁 Fim do módulo: <span className="font-semibold">{m.title}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+type SortableModuleCardProps = {
+  mod: ModuleRow;
+  idxMod: number;
+  modulesTotal: number;
+  isOpen: boolean;
+  isModuleSelected: boolean;
+  onToggleModule: (mid: string) => void;
+  onSelectModule: () => void;
+  onDeleteModule: (mid: string) => void;
+  selectedType: "module" | "lesson" | null;
+  selectedLessonId: string | null;
+  selectedModuleId: string | null;
+  instrumentId: string | null;
+  loadTree: () => void;
+  menuOpenItemId: string | null;
+  setMenuOpenItemId: (id: string | null) => void;
+  onMoveModuleToPosition: (modId: string, newIdx: number) => void;
+  onMoveLessonUp: (lid: string) => void;
+  onMoveLessonDown: (lid: string) => void;
+  onMoveLessonToPosition: (lid: string, pos1Based: number) => void;
+  onMoveLessonToModule: (lid: string, targetModId: string) => void;
+  allModules: ModuleRow[];
+};
+
+function SortableModuleCard(props: SortableModuleCardProps) {
+  const {
+    mod, idxMod, modulesTotal, isOpen, isModuleSelected,
+    onToggleModule, onSelectModule, onDeleteModule,
+    selectedType, selectedLessonId, selectedModuleId,
+    instrumentId, loadTree, menuOpenItemId, setMenuOpenItemId,
+    onMoveModuleToPosition, onMoveLessonUp, onMoveLessonDown,
+    onMoveLessonToPosition, onMoveLessonToModule, allModules,
+  } = props;
+  void selectedType;
+  void selectedLessonId;
+  void selectedModuleId;
+  const lessons = mod.lessons || [];
+  const moduleDragId = `module:${mod.id}`;
+  const sortable = useSortable({ id: moduleDragId });
+  const droppable = useDroppable({ id: moduleDragId });
+  const style = {
+    transform: CSS.Transform.toString(sortable.transform),
+    transition: sortable.transition,
+  };
+  const menuOpen = menuOpenItemId === `menu:module:${mod.id}`;
+  return (
+    <div
+      ref={(node) => { (sortable.setNodeRef as any)(node); (droppable.setNodeRef as any)(node); }}
+      style={style}
+      className={cn(
+        "rounded-xl border transition relative mb-3",
+        isModuleSelected ? "border-[#22c55e]/40 bg-[#22c55e]/[0.035]" : "border-white/5 bg-[#0d0d0d]",
+        sortable.isDragging && "opacity-50"
+      )}
+      {...sortable.attributes}
+    >
+      <div
+        {...sortable.listeners}
+        onClick={onSelectModule}
+        className="w-full text-left flex items-center gap-2 px-3 py-2.5 hover:bg-white/5 rounded-t-xl transition cursor-pointer"
+      >
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleModule(mod.id);
+          }}
+          className="w-10 h-10 md:w-6 md:h-6 inline-flex items-center justify-center rounded-md hover:bg-white/10 text-zinc-400 hover:text-white shrink-0"
+        >
+          {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+        </button>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2">
+            <span className="w-5 inline-flex items-center justify-center rounded-md bg-zinc-800 text-[10px] font-bold text-zinc-300 py-0.5">
+              {String(idxMod + 1).padStart(2, "0")}
+            </span>
+            <span className="text-sm font-semibold text-white truncate">{mod.title}</span>
+            {mod.difficulty && <DifficultyBadge d={mod.difficulty} />}
+          </div>
+          <div className="mt-0.5 pl-7 text-[10.5px] text-zinc-500 flex items-center gap-2">
+            <span>{lessons.length} aula{lessons.length === 1 ? "" : "s"}</span>
+            {typeof mod.estimated_hours === "number" && (
+              <>
+                <span className="opacity-50">·</span>
+                <span>{mod.estimated_hours}h estimado</span>
+              </>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-1">
+          <div className="relative">
+            <button
+              type="button"
+              title="Mover módulo"
+              aria-label="Mover módulo"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuOpenItemId(menuOpen ? null : `menu:module:${mod.id}`);
+              }}
+              className="w-9 h-9 md:w-7 md:h-7 inline-flex items-center justify-center rounded-md hover:bg-white/10 text-zinc-400 hover:text-white shrink-0 transition"
+            >
+              <MoreVertical className="w-3.5 h-3.5" />
+            </button>
+            {menuOpen && (
+              <ModuleMenuDropdown
+                mod={mod}
+                idxMod={idxMod}
+                modulesTotal={modulesTotal}
+                onClose={() => setMenuOpenItemId(null)}
+                onMoveToPosition={onMoveModuleToPosition}
+              />
+            )}
+          </div>
+          <button
+            type="button"
+            title="Apagar este módulo"
+            aria-label="Apagar este módulo"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDeleteModule(mod.id);
+            }}
+            className="w-9 h-9 md:w-7 md:h-7 inline-flex items-center justify-center rounded-md hover:bg-[#ef4444]/10 text-zinc-400 hover:text-[#ef4444] shrink-0 transition"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+          <AddLessonButton
+            moduleId={mod.id}
+            instrumentId={instrumentId}
+            onCreated={() => loadTree()}
+          />
+        </div>
+      </div>
+
+      {isOpen && lessons.length > 0 && (
+        <SortableContext
+          items={lessons.map((l) => `lesson:${l.id}`)}
+          strategy={verticalListSortingStrategy}
+        >
+          <ul className="pb-2 px-3 pt-1 space-y-1 border-t border-white/5 mt-1">
+            {lessons.map((l, idxLess) => (
+              <SortableLessonCard
+                key={l.id}
+                lesson={l}
+                moduleId={mod.id}
+                idxLess={idxLess}
+                lessonsTotal={lessons.length}
+                allModules={allModules}
+                selectedType={selectedType}
+                selectedLessonId={selectedLessonId}
+                selectedModuleId={selectedModuleId}
+                menuOpenItemId={menuOpenItemId}
+                setMenuOpenItemId={setMenuOpenItemId}
+                onMoveUp={onMoveLessonUp}
+                onMoveDown={onMoveLessonDown}
+                onMoveToPosition={onMoveLessonToPosition}
+                onMoveToModule={onMoveLessonToModule}
+              />
+            ))}
+          </ul>
+        </SortableContext>
+      )}
+      {isOpen && lessons.length === 0 && (
+        <div className="text-[11px] text-zinc-600 px-4 py-3 border-t border-white/5 mt-1 italic">
+          Nenhuma aula neste módulo. Clique no + acima para adicionar.
+        </div>
+      )}
+    </div>
+  );
+}
+
+type SortableLessonCardProps = {
+  lesson: LessonRow;
+  moduleId: string;
+  idxLess: number;
+  lessonsTotal: number;
+  allModules: ModuleRow[];
+  selectedType: "module" | "lesson" | null;
+  selectedLessonId: string | null;
+  selectedModuleId: string | null;
+  menuOpenItemId: string | null;
+  setMenuOpenItemId: (id: string | null) => void;
+  onMoveUp: (lid: string) => void;
+  onMoveDown: (lid: string) => void;
+  onMoveToPosition: (lid: string, pos1Based: number) => void;
+  onMoveToModule: (lid: string, targetModId: string) => void;
+};
+
+function SortableLessonCard(props: SortableLessonCardProps) {
+  const {
+    lesson, moduleId, idxLess, lessonsTotal, allModules,
+    selectedType, selectedLessonId, selectedModuleId,
+    menuOpenItemId, setMenuOpenItemId,
+    onMoveUp, onMoveDown, onMoveToPosition, onMoveToModule,
+  } = props;
+  const lessonDragId = `lesson:${lesson.id}`;
+  const sortable = useSortable({ id: lessonDragId });
+  const style = {
+    transform: CSS.Transform.toString(sortable.transform),
+    transition: sortable.transition,
+  };
+  const isSel = selectedType === "lesson" && selectedLessonId === lesson.id;
+  const menuOpen = menuOpenItemId === `menu:lesson:${lesson.id}`;
+  const selectLessonLocal = () => {
+    void selectedModuleId;
+  };
+  void selectLessonLocal;
+  return (
+    <li
+      ref={sortable.setNodeRef as any}
+      style={style}
+      className={cn(sortable.isDragging && "opacity-50")}
+      {...sortable.attributes}
+    >
+      <div
+        {...sortable.listeners}
+        onClick={() => {
+          const ev = new CustomEvent("__bibSelectLesson", {
+            detail: { lessonId: lesson.id, moduleId },
+          });
+          window.dispatchEvent(ev);
+        }}
+        className={cn(
+          "w-full text-left group rounded-lg pl-9 pr-2 py-2 transition flex items-center gap-2 relative",
+          isSel
+            ? "bg-gradient-to-r from-[#f97316]/15 to-transparent border border-[#f97316]/20"
+            : "hover:bg-white/[0.04] cursor-pointer"
+        )}
+      >
+        <span className={cn(
+          "w-[18px] shrink-0 inline-flex items-center justify-center text-[10px] font-bold rounded-sm",
+          isSel ? "bg-[#f97316] text-white" : "bg-zinc-800 text-zinc-400"
+        )}>
+          {String(idxLess + 1).padStart(2, "0")}
+        </span>
+        <div className="flex-1 min-w-0">
+          <div className={cn("text-[13px] font-medium truncate", isSel ? "text-white" : "text-zinc-200")}>
+            {lesson.title}
+          </div>
+          <div className="mt-0.5 flex items-center gap-2 text-[10px] text-zinc-500">
+            <DifficultyBadge d={lesson.difficulty} />
+            {lesson.sheet_pdf_url && (
+              <span className="inline-flex items-center gap-1 text-blue-400/90">
+                <FileText className="w-2.5 h-2.5" /> PDF
+              </span>
+            )}
+            {lesson.backing_track_url && (
+              <span className="inline-flex items-center gap-1 text-purple-400/90">
+                <Music className="w-2.5 h-2.5" /> Áudio
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            title="Mover aula"
+            aria-label="Mover aula"
+            onClick={(e) => {
+              e.stopPropagation();
+              setMenuOpenItemId(menuOpen ? null : `menu:lesson:${lesson.id}`);
+            }}
+            className="w-8 h-8 md:w-6 md:h-6 inline-flex items-center justify-center rounded-md hover:bg-white/10 text-zinc-400 hover:text-[#f97316] transition"
+          >
+            <MoreVertical className="w-3.5 h-3.5" />
+          </button>
+          {menuOpen && (
+            <LessonMenuDropdown
+              lesson={lesson}
+              moduleId={moduleId}
+              idxLess={idxLess}
+              lessonsTotal={lessonsTotal}
+              allModules={allModules}
+              onClose={() => setMenuOpenItemId(null)}
+              onMoveUp={onMoveUp}
+              onMoveDown={onMoveDown}
+              onMoveToPosition={onMoveToPosition}
+              onMoveToModule={onMoveToModule}
+            />
+          )}
+        </div>
+      </div>
+    </li>
+  );
+}
+
 export default function BibliotecaAulas() {
   // ====== States globais ======
   const [instruments, setInstruments] = useState<InstrumentRow[]>([]);
@@ -87,6 +560,39 @@ export default function BibliotecaAulas() {
   const [selectedType, setSelectedType] = useState<"module" | "lesson" | null>(null);
   const [selectedModuleId, setSelectedModuleId] = useState<string | null>(null);
   const [selectedLessonId, setSelectedLessonId] = useState<string | null>(null);
+
+  // ====== DnD states ======
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const [activeDragType, setActiveDragType] = useState<"module" | "lesson" | null>(null);
+  const [activeDragData, setActiveDragData] = useState<any>(null);
+  const [menuOpenItemId, setMenuOpenItemId] = useState<string | null>(null);
+
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpenItemId) return;
+    const h = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpenItemId(null);
+      }
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpenItemId(null);
+    };
+    window.addEventListener("mousedown", h);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("mousedown", h);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [menuOpenItemId]);
+
+  const pointerSensor = useSensor(PointerSensor, {
+    activationConstraint: {
+      distance: 5,
+    },
+  });
+  const sensors = useSensors(pointerSensor);
 
   const refreshInstruments = useCallback(async (showAlertOnMissing = false) => {
     setLoadingInst(true);
@@ -213,6 +719,17 @@ export default function BibliotecaAulas() {
     };
   }, []);
 
+  useEffect(() => {
+    const h = (e: Event) => {
+      const ce = e as CustomEvent;
+      if (ce.detail?.lessonId && ce.detail?.moduleId) {
+        selectLesson(ce.detail.lessonId, ce.detail.moduleId);
+      }
+    };
+    window.addEventListener("__bibSelectLesson", h as any);
+    return () => window.removeEventListener("__bibSelectLesson", h as any);
+  }, []);
+
   // Scroll automático para o editor no mobile (abaixo da árvore em telas estreitas)
   const editorColRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -268,6 +785,282 @@ export default function BibliotecaAulas() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [modules, selectedModuleId, activeInstrument?.id]
   );
+
+  const parseDragId = (fullId: string | number | null | undefined): { type: "module" | "lesson" | null; rawId: string } => {
+    const s = String(fullId ?? "");
+    if (s.startsWith("module:")) return { type: "module", rawId: s.slice("module:".length) };
+    if (s.startsWith("lesson:")) return { type: "lesson", rawId: s.slice("lesson:".length) };
+    return { type: null, rawId: s };
+  };
+
+  const findModuleAndLessonByLessonId = (lid: string): { mod: ModuleRow | null; lesson: LessonRow | null; lessonIdx: number } => {
+    for (const m of modules) {
+      const ls = m.lessons || [];
+      const i = ls.findIndex((l) => l.id === lid);
+      if (i >= 0) return { mod: m, lesson: ls[i], lessonIdx: i };
+    }
+    return { mod: null, lesson: null, lessonIdx: -1 };
+  };
+
+  const handleDragStart = (e: DragStartEvent) => {
+    const { type, rawId } = parseDragId(e.active.id);
+    setActiveDragId(String(e.active.id));
+    setActiveDragType(type);
+    if (type === "module") {
+      const m = modules.find((x) => x.id === rawId);
+      setActiveDragData({ id: rawId, title: m?.title || rawId });
+    } else if (type === "lesson") {
+      const { lesson } = findModuleAndLessonByLessonId(rawId);
+      setActiveDragData({ id: rawId, title: lesson?.title || rawId, module_id: lesson?.module_id });
+    } else {
+      setActiveDragData(null);
+    }
+  };
+
+  const reorderModulesLocal = (fromIdx: number, toIdx: number): ModuleRow[] => {
+    const moved = arrayMove(modules, fromIdx, toIdx);
+    return moved.map((m, i) => ({ ...m, order: i + 1 }));
+  };
+
+  const postModulesReorder = async (newMods: ModuleRow[]) => {
+    if (!activeInstrument?.id) return;
+    if (!window.confirm("Reordenar módulos?")) return;
+    try {
+      const res = await apiFetch(
+        "/modules/reorder",
+        {
+          method: "POST",
+          body: {
+            instrument_id: activeInstrument.id,
+            module_ids: newMods.map((m) => m.id),
+          },
+        },
+        { throwOnError: false, prefix: "Erro ao reordenar módulos", jsonBody: true, bearer: true }
+      );
+      if (res && res.ok) {
+        setActiveDragId(null);
+        setActiveDragType(null);
+        setActiveDragData(null);
+        loadInstrumentTree(activeInstrument.id);
+      }
+    } catch (e) {
+      apiAlert("Erro ao reordenar módulos", e);
+    }
+  };
+
+  const postLessonsReorder = async (moduleId: string, lessons: LessonRow[]) => {
+    if (!window.confirm("Reordenar aulas?")) return;
+    try {
+      const res = await apiFetch(
+        "/lessons/reorder",
+        {
+          method: "POST",
+          body: {
+            module_id: moduleId,
+            lesson_ids: lessons.map((l) => l.id),
+          },
+        },
+        { throwOnError: false, prefix: "Erro ao reordenar aulas", jsonBody: true, bearer: true }
+      );
+      if (res && res.ok) {
+        setActiveDragId(null);
+        setActiveDragType(null);
+        setActiveDragData(null);
+        if (activeInstrument?.id) loadInstrumentTree(activeInstrument.id);
+      }
+    } catch (e) {
+      apiAlert("Erro ao reordenar aulas", e);
+    }
+  };
+
+  const postLessonMove = async (lessonId: string, targetModuleId: string, targetIndex: number | null, lessonTitle: string, targetModTitle: string) => {
+    if (!window.confirm(`Deseja mover a aula "${lessonTitle}" para o módulo "${targetModTitle}"?`)) return;
+    try {
+      const body: any = {
+        lesson_id: lessonId,
+        target_module_id: targetModuleId,
+      };
+      if (targetIndex !== null) body.target_index = targetIndex;
+      const res = await apiFetch(
+        "/lessons/move",
+        { method: "POST", body },
+        { throwOnError: false, prefix: "Erro ao mover aula", jsonBody: true, bearer: true }
+      );
+      if (res && res.ok) {
+        setActiveDragId(null);
+        setActiveDragType(null);
+        setActiveDragData(null);
+        if (activeInstrument?.id) loadInstrumentTree(activeInstrument.id);
+      }
+    } catch (e) {
+      apiAlert("Erro ao mover aula", e);
+    }
+  };
+
+  const handleDragEnd = async (e: DragEndEvent) => {
+    const activeParse = parseDragId(e.active.id);
+    const overId = e.over?.id ?? null;
+    if (!overId || !activeParse.type) {
+      setActiveDragId(null);
+      setActiveDragType(null);
+      setActiveDragData(null);
+      return;
+    }
+
+    if (activeParse.type === "module") {
+      const overParse = parseDragId(overId);
+      if (overParse.type !== "module") {
+        setActiveDragId(null);
+        setActiveDragType(null);
+        setActiveDragData(null);
+        return;
+      }
+      const fromIdx = modules.findIndex((m) => m.id === activeParse.rawId);
+      const toIdx = modules.findIndex((m) => m.id === overParse.rawId);
+      if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) {
+        setActiveDragId(null);
+        setActiveDragType(null);
+        setActiveDragData(null);
+        return;
+      }
+      const newMods = reorderModulesLocal(fromIdx, toIdx);
+      await postModulesReorder(newMods);
+      return;
+    }
+
+    if (activeParse.type === "lesson") {
+      const overParse = parseDragId(overId);
+      const src = findModuleAndLessonByLessonId(activeParse.rawId);
+      if (!src.mod || !src.lesson) {
+        setActiveDragId(null);
+        setActiveDragType(null);
+        setActiveDragData(null);
+        return;
+      }
+
+      let targetModuleId: string;
+      let targetLessonIdxInTarget: number;
+
+      if (overParse.type === "module") {
+        targetModuleId = overParse.rawId;
+        const targetMod = modules.find((m) => m.id === targetModuleId);
+        targetLessonIdxInTarget = targetMod ? (targetMod.lessons || []).length : 0;
+      } else if (overParse.type === "lesson") {
+        const tgt = findModuleAndLessonByLessonId(overParse.rawId);
+        if (!tgt.mod) {
+          setActiveDragId(null);
+          setActiveDragType(null);
+          setActiveDragData(null);
+          return;
+        }
+        targetModuleId = tgt.mod.id;
+        targetLessonIdxInTarget = tgt.lessonIdx;
+      } else {
+        setActiveDragId(null);
+        setActiveDragType(null);
+        setActiveDragData(null);
+        return;
+      }
+
+      if (targetModuleId === src.mod.id) {
+        const lessonsList = [...(src.mod.lessons || [])];
+        const fromI = src.lessonIdx;
+        const toI = targetLessonIdxInTarget;
+        if (fromI === toI) {
+          setActiveDragId(null);
+          setActiveDragType(null);
+          setActiveDragData(null);
+          return;
+        }
+        const newLessons = arrayMove(lessonsList, fromI, toI).map((l, i) => ({ ...l, order: i + 1 }));
+        await postLessonsReorder(src.mod.id, newLessons);
+      } else {
+        const targetMod = modules.find((m) => m.id === targetModuleId);
+        if (!targetMod) {
+          setActiveDragId(null);
+          setActiveDragType(null);
+          setActiveDragData(null);
+          return;
+        }
+        await postLessonMove(
+          activeParse.rawId,
+          targetModuleId,
+          overParse.type === "lesson" ? targetLessonIdxInTarget : null,
+          src.lesson.title,
+          targetMod.title
+        );
+      }
+    }
+  };
+
+  const menuMoveModuleToPosition = async (modId: string, newIdx: number) => {
+    const fromIdx = modules.findIndex((m) => m.id === modId);
+    if (fromIdx < 0) return;
+    const clamped = Math.max(0, Math.min(modules.length - 1, newIdx));
+    if (fromIdx === clamped) {
+      setMenuOpenItemId(null);
+      return;
+    }
+    const newMods = reorderModulesLocal(fromIdx, clamped);
+    setMenuOpenItemId(null);
+    await postModulesReorder(newMods);
+  };
+
+  const menuMoveLessonUp = async (lessonId: string) => {
+    const { mod, lessonIdx } = findModuleAndLessonByLessonId(lessonId);
+    if (!mod || lessonIdx <= 0) {
+      setMenuOpenItemId(null);
+      return;
+    }
+    const list = [...(mod.lessons || [])];
+    const newLessons = arrayMove(list, lessonIdx, lessonIdx - 1).map((l, i) => ({ ...l, order: i + 1 }));
+    setMenuOpenItemId(null);
+    await postLessonsReorder(mod.id, newLessons);
+  };
+
+  const menuMoveLessonDown = async (lessonId: string) => {
+    const { mod, lessonIdx } = findModuleAndLessonByLessonId(lessonId);
+    if (!mod) {
+      setMenuOpenItemId(null);
+      return;
+    }
+    const list = mod.lessons || [];
+    if (lessonIdx < 0 || lessonIdx >= list.length - 1) {
+      setMenuOpenItemId(null);
+      return;
+    }
+    const newLessons = arrayMove(list, lessonIdx, lessonIdx + 1).map((l, i) => ({ ...l, order: i + 1 }));
+    setMenuOpenItemId(null);
+    await postLessonsReorder(mod.id, newLessons);
+  };
+
+  const menuMoveLessonToPosition = async (lessonId: string, pos1Based: number) => {
+    const { mod, lesson, lessonIdx } = findModuleAndLessonByLessonId(lessonId);
+    if (!mod || !lesson) {
+      setMenuOpenItemId(null);
+      return;
+    }
+    const list = [...(mod.lessons || [])];
+    const newIdx = Math.max(0, Math.min(list.length - 1, pos1Based - 1));
+    if (newIdx === lessonIdx) {
+      setMenuOpenItemId(null);
+      return;
+    }
+    const newLessons = arrayMove(list, lessonIdx, newIdx).map((l, i) => ({ ...l, order: i + 1 }));
+    setMenuOpenItemId(null);
+    await postLessonsReorder(mod.id, newLessons);
+  };
+
+  const menuMoveLessonToModule = async (lessonId: string, targetModuleId: string) => {
+    const { lesson } = findModuleAndLessonByLessonId(lessonId);
+    const targetMod = modules.find((m) => m.id === targetModuleId);
+    if (!lesson || !targetMod) {
+      setMenuOpenItemId(null);
+      return;
+    }
+    setMenuOpenItemId(null);
+    await postLessonMove(lessonId, targetModuleId, null, lesson.title, targetMod.title);
+  };
 
   return (
     <div
@@ -372,175 +1165,116 @@ export default function BibliotecaAulas() {
           )}
         >
           {/* ====== COLUNA ESQUERDA: ÁRVORE MÓDULOS / AULAS ====== */}
-          <aside
-            className={cn(
-              "border-r border-white/5 bg-[#0a0a0a] flex flex-col w-full",
-              // Mobile: altura natural, scrolla com a página
-              "h-auto",
-              // Desktop: STICKY no topo + scroll interno independente
-              "lg:sticky lg:top-0 lg:max-h-[100dvh] lg:overflow-hidden"
-            )}
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            onDragStart={handleDragStart}
+            onDragEnd={handleDragEnd}
           >
-            {/* Header: Trilha (nome do instrumento + botão "+ Módulo") */}
-            <div className="px-4 py-3 border-b border-white/5 flex items-center justify-between gap-2 bg-[#0d0d0d]/70 backdrop-blur-sm shrink-0">
-              <div>
-                <div className="text-xs font-bold uppercase tracking-wider text-zinc-400">Trilha</div>
-                <div className="text-sm font-semibold text-white truncate">
-                  {activeInstrument ? `${activeInstrument.emoji} ${activeInstrument.name}` : "—"}
-                </div>
-              </div>
-              <AddModuleButton
-                instrumentId={activeInstrument?.id || null}
-                onCreated={() => loadInstrumentTree(activeInstrument!.id)}
-              />
-            </div>
-
-            <div
+            <aside
+              ref={menuRef}
               className={cn(
-                "w-full p-3 pb-16 lg:pb-6",
-                // Desktop: apenas a LISTA tem scroll interno
-                "lg:overflow-y-auto lg:min-h-0 lg:flex-1"
+                "border-r border-white/5 bg-[#0a0a0a] flex flex-col w-full relative",
+                // Mobile: altura natural, scrolla com a página
+                "h-auto",
+                // Desktop: STICKY no topo + scroll interno independente
+                "lg:sticky lg:top-0 lg:max-h-[100dvh] lg:overflow-hidden"
               )}
-              style={{ WebkitOverflowScrolling: 'touch' as any }}
             >
-              {loadingTree && (
-                <div className="flex items-center gap-2 px-2 py-3 text-xs text-zinc-500">
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Carregando trilha…
-                </div>
-              )}
-              {!loadingTree && modules.length === 0 && (
-                <div className="mt-3 text-center px-3 py-8 rounded-xl border border-dashed border-white/10 bg-[#0d0d0d]/50 w-full max-w-[320px] mx-auto overflow-hidden">
-                  <div className="text-3xl mb-2">📁</div>
-                  <div className="text-[15px] md:text-sm font-semibold text-white">Sem módulos ainda</div>
-                  <p className="mt-2 text-[12px] md:text-[12px] text-zinc-400 leading-relaxed w-full break-words">
-                    Toque no botão{" "}
-                    <span className="text-[#22c55e] font-bold inline-flex items-center gap-1 whitespace-nowrap">
-                      <PlusCircle className="w-3.5 h-3.5 shrink-0" /> Módulo
-                    </span>{" "}
-                    ali em cima 👆 para criar a trilha de <span className="text-white font-semibold whitespace-nowrap">{activeInstrument?.name || ""}</span>.
-                  </p>
-                </div>
-              )}
-              {modules.map((mod, idxMod) => {
-                const isOpen = !!expandedModules[mod.id];
-                const lessons = mod.lessons || [];
-                const isModuleSelected = selectedType === "module" && selectedModuleId === mod.id;
-                return (
-                  <div
-                    key={mod.id}
-                    className={cn(
-                      "rounded-xl border transition",
-                      isModuleSelected ? "border-[#22c55e]/40 bg-[#22c55e]/[0.035]" : "border-white/5 bg-[#0d0d0d]"
-                    )}
-                  >
-                    <div
-                      onClick={() => selectModule(mod.id)}
-                      className="w-full text-left flex items-center gap-2 px-3 py-2.5 hover:bg-white/5 rounded-t-xl transition cursor-pointer"
-                    >
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleModule(mod.id);
-                        }}
-                        className="w-10 h-10 md:w-6 md:h-6 inline-flex items-center justify-center rounded-md hover:bg-white/10 text-zinc-400 hover:text-white shrink-0"
-                      >
-                        {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-                      </button>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="w-5 inline-flex items-center justify-center rounded-md bg-zinc-800 text-[10px] font-bold text-zinc-300 py-0.5">
-                            {String(idxMod + 1).padStart(2, "0")}
-                          </span>
-                          <span className="text-sm font-semibold text-white truncate">{mod.title}</span>
-                          {mod.difficulty && <DifficultyBadge d={mod.difficulty} />}
-                        </div>
-                        <div className="mt-0.5 pl-7 text-[10.5px] text-zinc-500 flex items-center gap-2">
-                          <span>{lessons.length} aula{lessons.length === 1 ? "" : "s"}</span>
-                          {typeof mod.estimated_hours === "number" && (
-                            <>
-                              <span className="opacity-50">·</span>
-                              <span>{mod.estimated_hours}h estimado</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          title="Apagar este módulo"
-                          aria-label="Apagar este módulo"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeleteModule(mod.id);
-                          }}
-                          className="w-9 h-9 md:w-7 md:h-7 inline-flex items-center justify-center rounded-md hover:bg-[#ef4444]/10 text-zinc-400 hover:text-[#ef4444] shrink-0 transition"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                        <AddLessonButton
-                          moduleId={mod.id}
-                          instrumentId={activeInstrument?.id || null}
-                          onCreated={() => loadInstrumentTree(activeInstrument!.id)}
-                        />
-                      </div>
-                    </div>
-
-                    {isOpen && lessons.length > 0 && (
-                      <ul className="pb-2 px-3 pt-1 space-y-1 border-t border-white/5 mt-1">
-                        {lessons.map((l, idxLess) => {
-                          const isSel = selectedType === "lesson" && selectedLessonId === l.id;
-                          return (
-                            <li key={l.id}>
-                              <button
-                                onClick={() => selectLesson(l.id, mod.id)}
-                                className={cn(
-                                  "w-full text-left group rounded-lg pl-9 pr-2 py-2 transition flex items-center gap-2",
-                                  isSel
-                                    ? "bg-gradient-to-r from-[#f97316]/15 to-transparent border border-[#f97316]/20"
-                                    : "hover:bg-white/[0.04]"
-                                )}
-                              >
-                                <span className={cn(
-                                  "w-[18px] shrink-0 inline-flex items-center justify-center text-[10px] font-bold rounded-sm",
-                                  isSel ? "bg-[#f97316] text-white" : "bg-zinc-800 text-zinc-400"
-                                )}>
-                                  {String(idxLess + 1).padStart(2, "0")}
-                                </span>
-                                <div className="flex-1 min-w-0">
-                                  <div className={cn("text-[13px] font-medium truncate", isSel ? "text-white" : "text-zinc-200")}>
-                                    {l.title}
-                                  </div>
-                                  <div className="mt-0.5 flex items-center gap-2 text-[10px] text-zinc-500">
-                                    <DifficultyBadge d={l.difficulty} />
-                                    {l.sheet_pdf_url && (
-                                      <span className="inline-flex items-center gap-1 text-blue-400/90">
-                                        <FileText className="w-2.5 h-2.5" /> PDF
-                                      </span>
-                                    )}
-                                    {l.backing_track_url && (
-                                      <span className="inline-flex items-center gap-1 text-purple-400/90">
-                                        <Music className="w-2.5 h-2.5" /> Áudio
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
-                    {isOpen && lessons.length === 0 && (
-                      <div className="text-[11px] text-zinc-600 px-4 py-3 border-t border-white/5 mt-1 italic">
-                        Nenhuma aula neste módulo. Clique no + acima para adicionar.
-                      </div>
-                    )}
+              {/* Header: Trilha (nome do instrumento + botão "+ Módulo") */}
+              <div className="px-4 py-3 border-b border-white/5 flex items-center justify-between gap-2 bg-[#0d0d0d]/70 backdrop-blur-sm shrink-0">
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-zinc-400">Trilha</div>
+                  <div className="text-sm font-semibold text-white truncate">
+                    {activeInstrument ? `${activeInstrument.emoji} ${activeInstrument.name}` : "—"}
                   </div>
-                );
-              })}
-            </div>
-          </aside>
+                </div>
+                <AddModuleButton
+                  instrumentId={activeInstrument?.id || null}
+                  onCreated={() => loadInstrumentTree(activeInstrument!.id)}
+                />
+              </div>
+
+              <div
+                className={cn(
+                  "w-full p-3 pb-16 lg:pb-6",
+                  // Desktop: apenas a LISTA tem scroll interno
+                  "lg:overflow-y-auto lg:min-h-0 lg:flex-1"
+                )}
+                style={{ WebkitOverflowScrolling: 'touch' as any }}
+              >
+                {loadingTree && (
+                  <div className="flex items-center gap-2 px-2 py-3 text-xs text-zinc-500">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Carregando trilha…
+                  </div>
+                )}
+                {!loadingTree && modules.length === 0 && (
+                  <div className="mt-3 text-center px-3 py-8 rounded-xl border border-dashed border-white/10 bg-[#0d0d0d]/50 w-full max-w-[320px] mx-auto overflow-hidden">
+                    <div className="text-3xl mb-2">📁</div>
+                    <div className="text-[15px] md:text-sm font-semibold text-white">Sem módulos ainda</div>
+                    <p className="mt-2 text-[12px] md:text-[12px] text-zinc-400 leading-relaxed w-full break-words">
+                      Toque no botão{" "}
+                      <span className="text-[#22c55e] font-bold inline-flex items-center gap-1 whitespace-nowrap">
+                        <PlusCircle className="w-3.5 h-3.5 shrink-0" /> Módulo
+                      </span>{" "}
+                      ali em cima 👆 para criar a trilha de <span className="text-white font-semibold whitespace-nowrap">{activeInstrument?.name || ""}</span>.
+                    </p>
+                  </div>
+                )}
+                <SortableContext
+                  items={modules.map((m) => `module:${m.id}`)}
+                  strategy={verticalListSortingStrategy}
+                >
+                  {modules.map((mod, idxMod) => (
+                    <SortableModuleCard
+                      key={mod.id}
+                      mod={mod}
+                      idxMod={idxMod}
+                      modulesTotal={modules.length}
+                      isOpen={!!expandedModules[mod.id]}
+                      isModuleSelected={selectedType === "module" && selectedModuleId === mod.id}
+                      onToggleModule={toggleModule}
+                      onSelectModule={() => selectModule(mod.id)}
+                      onDeleteModule={handleDeleteModule}
+                      selectedType={selectedType}
+                      selectedLessonId={selectedLessonId}
+                      selectedModuleId={selectedModuleId}
+                      instrumentId={activeInstrument?.id || null}
+                      loadTree={() => activeInstrument?.id && loadInstrumentTree(activeInstrument.id)}
+                      menuOpenItemId={menuOpenItemId}
+                      setMenuOpenItemId={setMenuOpenItemId}
+                      onMoveModuleToPosition={menuMoveModuleToPosition}
+                      onMoveLessonUp={menuMoveLessonUp}
+                      onMoveLessonDown={menuMoveLessonDown}
+                      onMoveLessonToPosition={menuMoveLessonToPosition}
+                      onMoveLessonToModule={menuMoveLessonToModule}
+                      allModules={modules}
+                    />
+                  ))}
+                </SortableContext>
+              </div>
+            </aside>
+            <DragOverlay
+              dropAnimation={{
+                sideEffects: defaultDropAnimationSideEffects({
+                  styles: { active: { opacity: "0.4" } },
+                }),
+              }}
+            >
+              {activeDragId && activeDragData && (
+                <div className="rounded-xl border border-[#22c55e]/40 bg-[#0d0d0d] shadow-2xl px-3 py-2.5 max-w-[260px] pointer-events-none opacity-95">
+                  <div className="flex items-center gap-2">
+                    <span className={`inline-flex items-center justify-center rounded-md text-[10px] font-bold py-0.5 px-1.5 ${
+                      activeDragType === "module" ? "bg-zinc-800 text-zinc-300 w-5" : "bg-[#f97316] text-white w-[18px]"
+                    }`}>
+                      {activeDragType === "module" ? "M" : "A"}
+                    </span>
+                    <span className="text-sm font-semibold text-white truncate">{activeDragData.title}</span>
+                  </div>
+                </div>
+              )}
+            </DragOverlay>
+          </DndContext>
 
           {/* ====== COLUNA DIREITA: DETALHE (altura natural, scroll com a página) ====== */}
           <section

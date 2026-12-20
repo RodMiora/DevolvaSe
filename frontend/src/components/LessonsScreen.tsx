@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { Play, CheckCircle2, Lock, MessageSquare, Send, X, Upload, Clock, Unlock, Dumbbell, CalendarDays } from "lucide-react";
+import { Play, CheckCircle2, Lock, MessageSquare, Send, X, Upload, Clock, Unlock, Dumbbell, CalendarDays, BookA, ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { supabase } from "@/lib/supabase";
 import { useTabNavigation } from "./TabNavigationContext";
@@ -27,6 +27,35 @@ interface Lesson {
   has_exercise?: boolean;
 }
 
+/** ====== Módulos/Aulas/Vídeos PRÓPRIOS do curso (Meus Cursos) ======
+ * Entidades SEPARADAS da Biblioteca Guiada: course_modules / course_lessons / course_videos.
+ * É o que o professor monta em "Meus Cursos" e aparece aqui para o aluno. */
+type CourseModuleLite = {
+  id: string;
+  title: string;
+  description?: string | null;
+  order?: number | null;
+};
+type CourseLessonLite = {
+  id: string;
+  module_id: string;
+  title: string;
+  description?: string | null;
+  order?: number | null;
+};
+type CourseVideoLite = {
+  id: string;
+  title: string;
+  description?: string | null;
+  video_url?: string | null;
+  course_lesson_id?: string | null;
+  is_legacy?: boolean;
+};
+type CourseTreeEntry = {
+  module: CourseModuleLite;
+  lessons: { lesson: CourseLessonLite; videos: CourseVideoLite[] }[];
+};
+
 export default function LessonsScreen({
   studentName,
   instrument,
@@ -45,6 +74,87 @@ export default function LessonsScreen({
   const [thumbFailed, setThumbFailed] = useState<Record<string, boolean>>({});
   const thumbVideoRefs = useRef<Record<string, HTMLVideoElement>>({});
   const [viewingStudentVideo, setViewingStudentVideo] = useState(false);
+
+  // Módulos/Aulas/Vídeos PRÓPRIOS do curso (independentes da Biblioteca Guiada)
+  const [courseTree, setCourseTree] = useState<CourseTreeEntry[]>([]);
+  const [courseOpenModuleId, setCourseOpenModuleId] = useState<string | null>(null);
+  const [courseVideoPlaying, setCourseVideoPlaying] = useState<{ title: string; url: string } | null>(null);
+  // Liberação por aluno (Meus Cursos): courseVideoId -> liberado?
+  const [courseVideoAccess, setCourseVideoAccess] = useState<Record<string, boolean>>({});
+  // Status do exercício por aula (Meus Cursos): course_lesson_id -> 'submitted'|'approved'|'rejected'
+  const [courseLessonStatus, setCourseLessonStatus] = useState<Record<string, string>>({});
+
+  /** Carrega a estrutura PRÓPRIA do curso (course_modules -> course_lessons -> course_videos)
+   *  e a liberação por aluno (student_course_video_access). */
+  const loadCourseTree = useCallback(async (courseIds: string[], studentIdArg: string | null) => {
+    const ids = (courseIds || []).filter(Boolean);
+    if (ids.length === 0) {
+      setCourseTree([]);
+      setCourseVideoAccess({});
+      return;
+    }
+    try {
+      const trees: CourseTreeEntry[] = [];
+      const accessAccum: Record<string, boolean> = {};
+      for (const cid of ids) {
+        const [modsRes, lessonsRes, videosRes, accessRes] = await Promise.all([
+          apiFetch(`/course-modules?course_id=${encodeURIComponent(cid)}`, { method: 'GET' }, { bearer: true, jsonBody: false, throwOnError: false }),
+          apiFetch(`/course-lessons?course_id=${encodeURIComponent(cid)}`, { method: 'GET' }, { bearer: true, jsonBody: false, throwOnError: false }),
+          apiFetch(`/course-videos?course_id=${encodeURIComponent(cid)}&include_legacy=false`, { method: 'GET' }, { bearer: true, jsonBody: false, throwOnError: false }),
+          studentIdArg
+            ? apiFetch(`/course-videos/access?student_id=${encodeURIComponent(studentIdArg)}&course_id=${encodeURIComponent(cid)}`, { method: 'GET' }, { bearer: true, jsonBody: false, throwOnError: false })
+            : Promise.resolve(null),
+        ]);
+        const modsBody = modsRes && modsRes.ok ? await modsRes.json().catch(() => ({})) : {};
+        const lessonsBody = lessonsRes && lessonsRes.ok ? await lessonsRes.json().catch(() => ({})) : {};
+        const videosBody = videosRes && videosRes.ok ? await videosRes.json().catch(() => ({})) : {};
+        const accessBody = accessRes && (accessRes as Response).ok ? await (accessRes as Response).json().catch(() => ({})) : {};
+
+        const mods: CourseModuleLite[] = Array.isArray(modsBody?.data) ? modsBody.data : [];
+        const lsns: CourseLessonLite[] = Array.isArray(lessonsBody?.data) ? lessonsBody.data : [];
+        const vids: CourseVideoLite[] = Array.isArray(videosBody?.data) ? videosBody.data : [];
+        const accessRows: any[] = Array.isArray(accessBody?.data) ? accessBody.data : [];
+        for (const r of accessRows) {
+          if (r?.course_video_id) accessAccum[String(r.course_video_id)] = !!r.is_released;
+        }
+
+        for (const mod of mods) {
+          const lessonsOfMod = lsns
+            .filter(l => l.module_id === mod.id)
+            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+          trees.push({
+            module: mod,
+            lessons: lessonsOfMod.map(lesson => ({
+              lesson,
+              videos: vids.filter(v => v.course_lesson_id === lesson.id && !v.is_legacy && v.video_url),
+            })),
+          });
+        }
+      }
+
+      // Status do exercício do aluno por aula (para as cores dos cards)
+      const statusMap: Record<string, string> = {};
+      if (studentIdArg) {
+        const { data: exRows } = await supabase
+          .from('exercises')
+          .select('course_lesson_id,status')
+          .eq('student_id', studentIdArg)
+          .not('course_lesson_id', 'is', null);
+        for (const e of (exRows || []) as any[]) {
+          if (e?.course_lesson_id) statusMap[String(e.course_lesson_id)] = String(e.status || 'submitted');
+        }
+      }
+
+      setCourseTree(trees);
+      setCourseVideoAccess(accessAccum);
+      setCourseLessonStatus(statusMap);
+    } catch (e) {
+      console.warn('[LessonsScreen] loadCourseTree erro:', e);
+      setCourseTree([]);
+      setCourseVideoAccess({});
+      setCourseLessonStatus({});
+    }
+  }, []);
 
   const formatDuration = (seconds: number): string => {
     if (!isFinite(seconds) || seconds <= 0) return "--:--";
@@ -310,81 +420,9 @@ export default function LessonsScreen({
         
         console.log('[DEBUG] IDs de instrumentos correspondentes ao aluno (Lessons):', studentInstrumentIds);
 
-        let modulesData: any = [];
-        
-        if (studentInstrumentIds.length > 0) {
-          const query = supabase
-            .from('modules')
-            .select('*, lessons(*)')
-            .order('order', { ascending: true })
-            .in('instrument_id', studentInstrumentIds);
-          const result = await query;
-          modulesData = result.data || [];
-        }
-        
-        console.log('[DEBUG] Módulos retornados do banco (Lessons):', modulesData);
-        
-        modulesData = (modulesData || []).filter((mod: any) => 
-          studentInstrumentIds.includes(mod.instrument_id)
-        );
-
-        const { data: accessData } = await supabase
-          .from('student_lessons')
-          .select('*')
-          .eq('student_id', user.id);
-
-        const { data: exercisesData } = await supabase
-          .from('exercises')
-          .select('*')
-          .eq('student_id', user.id);
-
-        if (modulesData) {
-          const allLessons: Lesson[] = [];
-          modulesData.forEach((mod: any) => {
-            (mod.lessons || []).forEach((lesson: any) => {
-              const access = (accessData || []).find((a: any) => a.lesson_id === lesson.id) as StudentLessonRow | undefined;
-              const exercise = (exercisesData || []).find((e: any) => e.lesson_id === lesson.id) as ExerciseRow | undefined;
-
-              let status = resolveLessonStatus({ access, exercise });
-              // Blindagem: sem coluna status no banco, usa booleano is_locked (prioridade)
-              if (access && (access.status === undefined || access.status === null || String(access.status).trim() === '')) {
-                if (access.is_completed === true) status = 'approved';
-                else if (typeof access.is_locked === 'boolean') status = access.is_locked ? 'locked' : 'unlocked';
-              }
-
-              allLessons.push({
-                id: lesson.id,
-                title: lesson.title,
-                description: lesson.description || '',
-                video_url: lesson.video_url,
-                thumbnail_url: lesson.thumbnail_url || null,
-                thumbnail: lesson.thumbnail_url || "https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=400",
-                duration: "5:00",
-                status,
-                exercise_video_url: exercise?.video_url ?? null,
-                exercise_thumbnail_url: exercise?.thumbnail_url ?? null,
-                has_exercise: !!exercise
-              });
-            });
-          });
-          try {
-            const json = JSON.stringify(allLessons);
-            if (lastLessonsJsonRef.current && lastLessonsJsonRef.current === json) {
-              // Skip set state to avoid re-renders when realtime returns same data
-            } else {
-              lastLessonsJsonRef.current = json;
-              setLessons(allLessons);
-            }
-          } catch {
-            setLessons(allLessons);
-          }
-
-          allLessons.forEach((lesson, idx) => {
-            if (!lesson.thumbnail_url && lesson.video_url && idx < 2) {
-              generateThumbnail(lesson.id, lesson.video_url);
-            }
-          });
-        }
+        // Estrutura PRÓPRIA do curso (Meus Cursos) — independente da Biblioteca Guiada.
+        // A Biblioteca Guiada NÃO aparece para o aluno; só os vídeos liberados em Meus Cursos.
+        loadCourseTree(studentInstrumentIds, user.id);
       } catch (error) {
         console.error('Error fetching lessons:', error);
       } finally {
@@ -439,65 +477,8 @@ export default function LessonsScreen({
           .filter(inst => studentInstruments.includes(String(inst.name || '').toLowerCase()))
           .map(inst => inst.id);
 
-        let modulesData: any = [];
-        if (studentInstrumentIds.length > 0) {
-          const result = await supabase
-            .from('modules')
-            .select('*, lessons(*)')
-            .order('order', { ascending: true })
-            .in('instrument_id', studentInstrumentIds);
-          modulesData = result.data || [];
-        }
-        modulesData = (modulesData || []).filter((mod: any) =>
-          studentInstrumentIds.includes(mod.instrument_id)
-        );
-
-        const { data: accessData } = await supabase
-          .from('student_lessons')
-          .select('*')
-          .eq('student_id', user.id);
-
-        const { data: exercisesData } = await supabase
-          .from('exercises')
-          .select('*')
-          .eq('student_id', user.id);
-
-        if (modulesData) {
-          const allLessons: Lesson[] = [];
-          modulesData.forEach((mod: any) => {
-            (mod.lessons || []).forEach((lesson: any) => {
-              const access = (accessData || []).find((a: any) => a.lesson_id === lesson.id) as StudentLessonRow | undefined;
-              const exercise = (exercisesData || []).find((e: any) => e.lesson_id === lesson.id) as ExerciseRow | undefined;
-
-              let status = resolveLessonStatus({ access, exercise });
-              // Blindagem: sem coluna status no banco, usa booleano is_locked (prioridade)
-              if (access && (access.status === undefined || access.status === null || String(access.status).trim() === '')) {
-                if (access.is_completed === true) status = 'approved';
-                else if (typeof access.is_locked === 'boolean') status = access.is_locked ? 'locked' : 'unlocked';
-              }
-
-              allLessons.push({
-                id: lesson.id,
-                title: lesson.title,
-                description: lesson.description || '',
-                video_url: lesson.video_url,
-                thumbnail_url: lesson.thumbnail_url || null,
-                thumbnail: lesson.thumbnail_url || "https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=400",
-                duration: "5:00",
-                status,
-                exercise_video_url: exercise?.video_url ?? null,
-                exercise_thumbnail_url: exercise?.thumbnail_url ?? null,
-                has_exercise: !!exercise
-              });
-            });
-          });
-          if (!cancelled) {
-            setLessons(prev => {
-              if (JSON.stringify(prev) === JSON.stringify(allLessons)) return prev;
-              return allLessons;
-            });
-          }
-        }
+        // Estrutura PRÓPRIA do curso (Meus Cursos) — independente da Biblioteca Guiada
+        loadCourseTree(studentInstrumentIds, user.id);
       } catch (e) {
         console.warn('[LessonsScreen] refetch erro:', e);
       } finally {
@@ -532,6 +513,26 @@ export default function LessonsScreen({
   }, [studentId]);
 
   useEffect(() => { if (studentId) loadPracticeLogs(true); }, [studentId, loadPracticeLogs]);
+
+  // Gera miniaturas (canvas) para os vídeos de Meus Cursos. Limitado para não sobrecarregar o mobile.
+  useEffect(() => {
+    const MAX = 12;
+    let count = 0;
+    for (const entry of courseTree) {
+      if (count >= MAX) break;
+      for (const { videos } of entry.lessons) {
+        if (count >= MAX) break;
+        for (const v of videos) {
+          if (count >= MAX) break;
+          if (v.video_url && !videoThumbnails[v.id] && !thumbFailed[v.id]) {
+            generateThumbnail(v.id, v.video_url);
+            count++;
+          }
+        }
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [courseTree]);
 
   if (loading) {
     return (
@@ -667,6 +668,35 @@ export default function LessonsScreen({
                   Sem video disponivel para esta aula.
                 </div>
               )
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal: vídeo de aula do PRÓPRIO curso (course_videos) */}
+      {courseVideoPlaying && (
+        <div className="fixed inset-0 z-[105] bg-black flex flex-col" style={{ touchAction: 'manipulation' as any }}>
+          <div className="flex items-center justify-between px-4 py-3 bg-black/80">
+            <h3 className="text-white font-bold truncate">{courseVideoPlaying.title}</h3>
+            <button
+              onClick={() => setCourseVideoPlaying(null)}
+              className="p-3 shrink-0"
+              style={{ touchAction: 'manipulation' as any, minWidth: 44, minHeight: 44 }}
+            >
+              <X className="w-7 h-7 text-white" />
+            </button>
+          </div>
+          <div className="flex-1 flex items-center justify-center bg-black">
+            {courseVideoPlaying.url ? (
+              <video
+                key={courseVideoPlaying.url}
+                src={courseVideoPlaying.url}
+                controls
+                playsInline
+                className="w-full h-full max-h-[70vh] object-contain"
+              />
+            ) : (
+              <div className="text-zinc-400 text-center p-8">Sem vídeo disponível.</div>
             )}
           </div>
         </div>
@@ -842,169 +872,136 @@ export default function LessonsScreen({
           )}
         </div>
 
-        {(lessons || []).length === 0 && (
+        {/* ===== Módulos e Aulas DO SEU CURSO (montados pelo professor em Meus Cursos) ===== */}
+        {courseTree.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-center">
-            <Lock className="w-10 h-10 text-zinc-700 mb-3" />
-            <span className="font-bold text-zinc-500">Nenhuma aula disponível</span>
+            <BookA className="w-10 h-10 text-zinc-700 mb-3" />
+            <span className="font-bold text-zinc-500">Nenhuma aula disponível ainda</span>
+            <span className="text-zinc-600 text-xs mt-1 px-8">Seu professor vai liberar aqui os vídeos do seu curso.</span>
+          </div>
+        ) : (
+          <div className="space-y-2 mb-4">
+            {courseTree.map(({ module, lessons }) => {
+              const isOpen = courseOpenModuleId === module.id;
+              const totalVideos = lessons.reduce((s, l) => s + l.videos.length, 0);
+              const releasedCount = lessons.reduce(
+                (s, l) => s + l.videos.filter((v) => !!courseVideoAccess[v.id]).length,
+                0
+              );
+              const allVideos = lessons.flatMap((l) =>
+                l.videos.map((video) => ({ video, lessonId: l.lesson.id, lessonTitle: l.lesson.title }))
+              );
+              return (
+                <div key={module.id} className="rounded-2xl border border-white/10 bg-zinc-900/60 overflow-hidden">
+                  <button
+                    onClick={() => setCourseOpenModuleId(isOpen ? null : module.id)}
+                    className="w-full flex items-center gap-3 p-3 text-left active:bg-white/5"
+                    style={{ minHeight: 44 }}
+                  >
+                    <div className="w-9 h-9 rounded-xl bg-[#00C853]/15 flex items-center justify-center shrink-0">
+                      <BookA className="w-4 h-4 text-[#00C853]" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm font-bold text-white truncate">{module.title}</p>
+                      {module.description ? (
+                        <p className="text-[0.6875rem] text-zinc-400 line-clamp-2">{module.description}</p>
+                      ) : null}
+                      <p className="text-[0.625rem] text-zinc-500 mt-0.5">
+                        {lessons.length} aula{lessons.length === 1 ? '' : 's'}
+                        {totalVideos > 0 ? ` · ${releasedCount}/${totalVideos} liberado${totalVideos === 1 ? '' : 's'}` : ''}
+                      </p>
+                    </div>
+                    <ChevronDown className={cn("w-4 h-4 text-zinc-500 shrink-0 transition-transform", isOpen && "rotate-180")} />
+                  </button>
+
+                  {isOpen && (
+                    <div className="border-t border-white/5 p-3 bg-black/30">
+                      {allVideos.length === 0 ? (
+                        <p className="text-[0.6875rem] text-zinc-500 px-1 py-1">Nenhum vídeo neste módulo ainda.</p>
+                      ) : (
+                        <div className="-mx-3 px-3 overflow-x-auto pb-1" style={{ WebkitOverflowScrolling: 'touch' }}>
+                          <div className="flex gap-3">
+                            {allVideos.map(({ video: v, lessonId, lessonTitle }) => {
+                              const released = !!courseVideoAccess[v.id];
+                              const thumb = videoThumbnails[v.id] || null;
+                              const exStatus = courseLessonStatus[lessonId];
+                              let state: 'locked' | 'pending_submission' | 'pending_review' | 'approved' | 'rejected';
+                              if (!released) state = 'locked';
+                              else if (exStatus === 'approved') state = 'approved';
+                              else if (exStatus === 'rejected') state = 'rejected';
+                              else if (exStatus) state = 'pending_review';
+                              else state = 'pending_submission';
+                              const statusLabel =
+                                state === 'approved' ? '🔵 Exercício aprovado'
+                                : state === 'rejected' ? '🔴 Reprovado — reenvie outro exercício'
+                                : state === 'pending_review' ? '🟡 Aguardando avaliação do professor'
+                                : '🟠 Aguardando envio do exercício';
+                              const statusCls =
+                                state === 'approved' ? 'text-[#3b82f6]'
+                                : state === 'rejected' ? 'text-[#ef4444]'
+                                : state === 'pending_review' ? 'text-[#eab308]'
+                                : 'text-[#f97316]';
+                              return (
+                                <button
+                                  key={v.id}
+                                  onClick={() => { if (released) setCourseVideoPlaying({ title: v.title, url: v.video_url || '' }); }}
+                                  disabled={!released}
+                                  className={cn(
+                                    "shrink-0 w-60 sm:w-72 rounded-xl overflow-hidden border text-left transition-all",
+                                    state === 'locked' && "border-white/5 bg-zinc-900/30 cursor-not-allowed",
+                                    state === 'pending_submission' && "border-[#f97316]/60 bg-zinc-900/60 hover:border-[#f97316]/80 active:scale-[0.98]",
+                                    state === 'pending_review' && "border-[#eab308]/60 bg-zinc-900/60 hover:border-[#eab308]/80 active:scale-[0.98]",
+                                    state === 'approved' && "border-[#3b82f6]/60 bg-zinc-900/60 hover:border-[#3b82f6]/80 active:scale-[0.98]",
+                                    state === 'rejected' && "border-[#ef4444]/60 bg-zinc-900/60 hover:border-[#ef4444]/80 active:scale-[0.98]"
+                                  )}
+                                >
+                                  <div className="relative w-full aspect-video bg-zinc-800 flex items-center justify-center">
+                                    {thumb ? (
+                                      <img
+                                        src={thumb}
+                                        alt={v.title}
+                                        className={cn("w-full h-full object-cover", !released && "grayscale opacity-70")}
+                                      />
+                                    ) : released ? (
+                                      <Play className="w-7 h-7 text-[#00C853] fill-[#00C853]" />
+                                    ) : (
+                                      <Lock className="w-7 h-7 text-zinc-600" />
+                                    )}
+                                    {released && thumb && (
+                                      <div className="absolute inset-0 flex items-center justify-center bg-black/20">
+                                        <div className="w-10 h-10 rounded-full bg-black/50 backdrop-blur-sm flex items-center justify-center">
+                                          <Play className="w-5 h-5 text-white fill-white translate-x-[1px]" />
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="p-3">
+                                    {lessonTitle ? (
+                                      <p className="text-[0.625rem] font-bold uppercase tracking-wide text-[#00C853] truncate">{lessonTitle}</p>
+                                    ) : null}
+                                    <p className={cn("text-[0.8125rem] font-bold truncate mt-0.5", released ? "text-white" : "text-zinc-400")}>{v.title}</p>
+                                    {state === 'locked' ? (
+                                      <span className="inline-block mt-1 text-[0.625rem] font-bold text-zinc-500">🔒 Bloqueado</span>
+                                    ) : (
+                                      <>
+                                        <span className="inline-block mt-1 text-[0.625rem] font-bold text-[#00C853]">🔓 Liberado</span>
+                                        <span className={cn("block text-[0.625rem] font-bold", statusCls)}>{statusLabel}</span>
+                                      </>
+                                    )}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {(lessons || []).map((lesson, index) => {
-            const style = statusStyles[lesson.status];
-            const isLocked = lesson.status === 'locked';
-            return (
-              <div
-                key={lesson.id}
-                onClick={() => { if (!isLocked) setSelectedLesson(lesson); }}
-                className={cn(
-                  "relative rounded-2xl overflow-hidden border bg-zinc-900/60 transition-all group",
-                  style.border,
-                  style.glow,
-                  isLocked ? "opacity-40 pointer-events-none grayscale" : "cursor-pointer hover:scale-[1.015] active:scale-[0.99]"
-                )}
-              >
-                {/* Thumbnail */}
-                <div className="relative aspect-video w-full bg-black overflow-hidden">
-                  {/* Video oculto com preload=metadata - LIMITADO APENAS NA PRIMEIRA AULA para nao travar o compositor do Safari iOS.
-                    Para as demais aulas, usamos a duracao "--:--" no primeiro render — apos o usuario abrir o video ela e calculada. */}
-                  {lesson.video_url && index === 0 && (
-                    <video
-                      key={`meta-${lesson.id}`}
-                      src={lesson.video_url}
-                      preload="metadata"
-                      muted
-                      playsInline
-                      className="hidden"
-                      onLoadedMetadata={(e) => {
-                        const v = e.currentTarget;
-                        if (isFinite(v.duration) && v.duration > 0) {
-                          setDurationForLesson(lesson.id, v.duration);
-                        }
-                      }}
-                      onError={() => {
-                        // So marca como falhou SE NAO TEM thumbnail estatica, senao
-                        // a imagem estatica do banco funciona perfeitamente.
-                        if (!hasStaticThumbnail(lesson)) {
-                          setThumbFailed(prev => ({ ...prev, [lesson.id]: true }));
-                        }
-                      }}
-                    />
-                  )}
-
-                  {/* Fallback visual: gradiente colorido + icone.
-                      CONDICAO CORRETA para exibir:
-                      - A aula NAO tem thumbnail estatica (thumbnail_url / Unsplash fallback) E
-                      - Ainda NAO carregou thumbnail DINAMICA (gerada por canvas) OU deu erro real */}
-                  <div
-                    className={cn(
-                      "absolute inset-0 transition-opacity duration-500 flex items-center justify-center pointer-events-none",
-                      (!hasStaticThumbnail(lesson) && (!thumbLoaded[lesson.id] || thumbFailed[lesson.id]))
-                        ? "opacity-100"
-                        : "opacity-0"
-                    )}
-                  >
-                    <div className={cn(
-                      "absolute inset-0 bg-gradient-to-br",
-                      lesson.status === "approved" ? "from-[#166534] via-[#1f2937] to-black"
-                      : lesson.status === "pending_review" ? "from-[#a16207] via-[#1f2937] to-black"
-                      : lesson.status === "unlocked" ? "from-[#1e40af] via-[#1f2937] to-black"
-                      : "from-[#1f2937] via-[#111827] to-black"
-                    )} />
-                    <div
-                      className="absolute inset-0 opacity-20"
-                      style={{
-                        backgroundImage: "radial-gradient(circle at 30% 40%, rgba(255,255,255,0.08), transparent 45%), radial-gradient(circle at 70% 65%, rgba(255,255,255,0.06), transparent 40%)"
-                      }}
-                    />
-                    {!isLocked && (
-                      <div className="relative z-10 w-14 h-14 rounded-full bg-black/40 backdrop-blur-sm border border-white/20 flex items-center justify-center shadow-xl">
-                        <Play className="w-6 h-6 text-white fill-white translate-x-[1px]" />
-                      </div>
-                    )}
-                    {isLocked && (
-                      <Lock className="relative z-10 w-10 h-10 text-zinc-500" />
-                    )}
-                  </div>
-
-                  {/* Imagem da miniatura.
-                      Regra:
-                      - Se tem thumbnail ESTATICA do banco -> sempre mostra, sem esperar nada.
-                      - Se GEROU thumbnail dinamica com sucesso -> mostra.
-                      - Se falhou tudo e nao tem estatica -> some (deixa aparecer o fallback gradiente). */}
-                  {(() => {
-                    const hasStatic = hasStaticThumbnail(lesson);
-                    const hasDynamic = !!videoThumbnails[lesson.id];
-                    const useImg = hasStatic || hasDynamic;
-                    const imgFailed = thumbFailed[lesson.id] && !hasStatic;
-                    if (!useImg) return null;
-                    return (
-                      <img
-                        src={getLessonThumbnail(lesson)}
-                        alt={lesson.title}
-                        loading="lazy"
-                        onLoad={() => {
-                          setThumbLoaded(prev => ({ ...prev, [lesson.id]: true }));
-                        }}
-                        onError={() => {
-                          // Se der erro de carregamento de imagem ESTATICA,
-                          // ativa fallback gradiente.
-                          setThumbFailed(prev => ({ ...prev, [lesson.id]: true }));
-                        }}
-                        className={cn(
-                          "w-full h-full object-cover transition-all duration-500",
-                          imgFailed ? "opacity-0" : "opacity-100",
-                          !isLocked && "group-hover:scale-105"
-                        )}
-                      />
-                    );
-                  })()}
-
-                  {/* Overlay Gradiente colorido por status */}
-                  <div className={cn(
-                    "absolute inset-0 bg-gradient-to-t via-black/20 to-transparent opacity-90",
-                    style.overlay
-                  )} />
-                  {/* Duracao - DINAMICA (MM:SS) via onLoadedMetadata, cai p/ "--:--" se ainda nao carregou */}
-                  {!isLocked && (
-                    <div className="absolute bottom-2 right-2 bg-black/80 px-1.5 py-0.5 rounded text-[0.625rem] text-white font-medium tabular-nums">
-                      {videoDurations[lesson.id] || "--:--"}
-                    </div>
-                  )}
-                  {/* Badge de status colorido */}
-                  <div className={cn(
-                    "absolute top-2 left-2 px-2.5 py-1 rounded-full text-[0.625rem] font-black uppercase tracking-wider shadow-lg",
-                    style.badge
-                  )}>
-                    {style.text}
-                  </div>
-                  {/* Play button overlay (sempre aparece — menos em bloqueadas) */}
-                  {!isLocked && (
-                    <div className="absolute inset-0 flex items-center justify-center">
-                      <div className="w-14 h-14 rounded-full bg-black/40 backdrop-blur-sm border border-white/20 flex items-center justify-center group-hover:scale-110 transition-transform shadow-lg">
-                        <Play className="w-6 h-6 text-white fill-white translate-x-[1px]" />
-                      </div>
-                    </div>
-                  )}
-                  {isLocked && (
-                    <div className="absolute inset-0 flex items-center justify-center">
-                      <Lock className="w-10 h-10 text-zinc-500 drop-shadow-lg" />
-                    </div>
-                  )}
-                </div>
-                {/* Info */}
-                <div className="p-3">
-                  <h4 className="font-bold text-[0.9375rem] text-white truncate">
-                    {lesson.title}
-                  </h4>
-                  <p className="text-[0.75rem] text-zinc-400 truncate mt-0.5">
-                    {lesson.description}
-                  </p>
-                </div>
-              </div>
-            );
-          })}
-        </div>
       </div>
 
       {/* Floating Action Buttons (Footer) - Tab navigation */}

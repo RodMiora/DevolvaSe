@@ -10,6 +10,7 @@ const TABS = [
   { id: "chat", label: "Chat" },
   { id: "aulas", label: "Aulas" },
   { id: "enviar", label: "Enviar" },
+  { id: "historico", label: "Histórico" },
 ];
 
 const variants = {
@@ -31,6 +32,7 @@ export default function MobileLayout({
   chat,
   aulas,
   envio,
+  historico,
   hasChatNotification = false,
   onLogout,
   userId,
@@ -38,6 +40,7 @@ export default function MobileLayout({
   chat: React.ReactNode;
   aulas: React.ReactNode;
   envio: React.ReactNode;
+  historico: React.ReactNode;
   hasChatNotification?: boolean;
   onLogout: () => void;
   userId?: string | null;
@@ -51,7 +54,7 @@ export default function MobileLayout({
     if (tabLoadedRef.current) return;
     try {
       const idx = loadStudentTab(userId);
-      if (typeof idx === "number" && idx >= 0 && idx <= 2 && idx !== activeTab) {
+      if (typeof idx === "number" && idx >= 0 && idx <= 3 && idx !== activeTab) {
         setPage([idx, 0]);
       }
     } catch {}
@@ -62,7 +65,7 @@ export default function MobileLayout({
   // Salvar aba sempre que mudar
   useEffect(() => {
     if (!tabLoadedRef.current) return;
-    saveStudentTab(userId, activeTab as 0 | 1 | 2);
+    saveStudentTab(userId, activeTab as 0 | 1 | 2 | 3);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId, activeTab]);
 
@@ -80,18 +83,19 @@ export default function MobileLayout({
       case 0: return chat;
       case 1: return aulas;
       case 2: return envio;
+      case 3: return historico;
       default: return aulas;
     }
   };
 
   return (
     <div className="fixed inset-0 w-screen h-screen flex flex-col bg-black text-white overflow-hidden select-none font-sans">
-      {/* Header Fixo - Altura fixa de 80px */}
-      <header className="h-[80px] flex flex-col justify-center bg-black z-50 flex-shrink-0">
+      {/* Header Fixo - Altura fixa de 96px */}
+      <header className="h-[96px] flex flex-col justify-center bg-black z-50 flex-shrink-0">
         <div className="flex justify-between items-center px-3 mb-2">
           <button
             onClick={onLogout}
-            className="px-2.5 py-1.5 bg-red-600/90 hover:bg-red-700 text-white font-semibold text-[11px] rounded-lg transition-colors"
+            className="h-11 px-4 inline-flex items-center justify-center bg-red-600/90 hover:bg-red-700 text-white font-bold text-sm rounded-xl transition-colors active:scale-95"
           >
             Sair
           </button>
@@ -127,7 +131,7 @@ export default function MobileLayout({
           {/* Indicador de Gradiente VU - Fiel ao Mockup */}
           <div className="absolute bottom-0 left-8 right-8 h-[2px] bg-zinc-800">
             <motion.div
-              className="h-full w-1/3"
+              className="h-full w-1/4"
               style={{
                 background: "linear-gradient(to right, #22c55e, #eab308, #f97316, #ef4444)",
               }}

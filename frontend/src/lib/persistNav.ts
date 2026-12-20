@@ -29,7 +29,7 @@ export type TeacherNavState = {
   selectedStudentId?: string | null;
   selectedCourseId?: string | null;
   selectedStudentInstrument?: string | null;
-  studentLessonsSubTab?: 'modules' | 'prontuario' | 'treinos';
+  studentLessonsSubTab?: 'modules' | 'prontuario' | 'treinos' | 'historico';
   // NÃO persistimos isMobileMenuOpen (sempre fechado ao voltar é OK),
   // mas persistimos isMobileDetailsView pq é navegação.
   isMobileDetailsView?: boolean;
@@ -58,7 +58,7 @@ export const loadStudentTab = (userId: string | null | undefined): number => {
   const raw = typeof window !== 'undefined' ? sessionStorage.getItem(keyFor(userId, "student_tab")) : null;
   const n = raw ? parseInt(raw, 10) : NaN;
   if (!Number.isFinite(n)) return 1; // default: aulas
-  if (n < 0 || n > 2) return 1;
+  if (n < 0 || n > 3) return 1;
   return n;
 };
 export const saveStudentTab = (userId: string | null | undefined, tabIdx: number) => {

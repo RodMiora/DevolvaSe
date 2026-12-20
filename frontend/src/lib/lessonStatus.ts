@@ -30,7 +30,8 @@ export type UnifiedLessonStatus =
   | 'locked'
   | 'unlocked'
   | 'pending_review'
-  | 'approved';
+  | 'approved'
+  | 'rejected';
 
 export function resolveLessonStatus(params: {
   access?: StudentLessonRow | null | undefined;
@@ -60,8 +61,13 @@ export function resolveLessonStatus(params: {
     // Status desconhecido: ignora, usa fallback booleano abaixo
   }
 
-  // Exercício enviado SEM ainda aprovação → pending_review
-  if (exercise) return 'pending_review';
+  // Exercício enviado → status depende da avaliação do professor
+  if (exercise) {
+    const es = String(exercise.status ?? '').trim().toLowerCase();
+    if (es === 'approved' || es === 'aprovado' || es === 'aprovada' || es === 'completed') return 'approved';
+    if (es === 'rejected' || es === 'reprovado' || es === 'reprovada') return 'rejected';
+    return 'pending_review';
+  }
 
   // Fallback primário: coluna booleana `is_locked` (existe SEMPRE no banco, mesmo sem coluna status)
   if (access && typeof access.is_locked === 'boolean') {

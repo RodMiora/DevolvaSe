@@ -6,6 +6,7 @@ import MobileLayout from "@/components/MobileLayout";
 import ChatScreen from "@/components/ChatScreen";
 import LessonsScreen from "@/components/LessonsScreen";
 import EnvioScreen from "@/components/EnvioScreen";
+import HistoryScreen from "@/components/HistoryScreen";
 import LoginScreen from "@/components/LoginScreen";
 import TeacherDashboard from "@/components/TeacherDashboard";
 
@@ -234,6 +235,7 @@ export default function Home() {
           </div>
         }
         envio={<EnvioScreen studentId={mockUser.id} />}
+        historico={<HistoryScreen studentId={mockUser.id} />}
       />
     </main>
   );

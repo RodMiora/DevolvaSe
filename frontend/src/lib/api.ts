@@ -28,10 +28,30 @@ function _resolveApiBaseUrl(): string {
 
 export const API_BASE_URL: string = _resolveApiBaseUrl();
 
+// Token em cache: evita chamar supabase.auth.getSession() a cada request (que disputa o
+// "lock" interno do auth-js e, em dev com React Strict Mode, gera avisos de lock).
+let _cachedToken: string | null = null;
+let _authListenerReady = false;
+
+function _ensureAuthListener(): void {
+  if (_authListenerReady) return;
+  _authListenerReady = true;
+  try {
+    supabase.auth.onAuthStateChange((_event, session) => {
+      _cachedToken = session?.access_token ?? null;
+    });
+  } catch (e) {
+    console.warn('[api] onAuthStateChange failed:', e);
+  }
+}
+
 export async function getApiBearerToken(): Promise<string | null> {
+  _ensureAuthListener();
+  if (_cachedToken) return _cachedToken;
   try {
     const { data } = await supabase.auth.getSession();
-    return data?.session?.access_token ?? null;
+    _cachedToken = data?.session?.access_token ?? null;
+    return _cachedToken;
   } catch (e) {
     console.warn('[api] getSession failed:', e);
     return null;

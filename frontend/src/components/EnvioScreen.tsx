@@ -12,18 +12,16 @@ import {
   X,
   Circle,
   Play,
-  Trash2
+  Trash2,
+  MessageCircle
 } from 'lucide-react';
 import { cn } from "@/lib/utils";
 import { supabase } from '@/lib/supabase';
 import { apiFetch, apiAlert } from '@/lib/api';
 import {
-  resolveLessonStatus,
   subscribeStudentLessons,
   subscribeStudentExercises,
   type UnifiedLessonStatus,
-  type StudentLessonRow,
-  type ExerciseRow,
   type RealtimeCleanupFn,
 } from '@/lib/lessonStatus';
 
@@ -32,8 +30,10 @@ interface LessonSubmission {
   title: string;
   status: UnifiedLessonStatus;
   type: 'video' | 'audio';
+  exercise_id?: string | null;
   exercise_video_url?: string | null;
   exercise_thumbnail_url?: string | null;
+  exercise_feedback?: string | null;
 }
 
 interface Module {
@@ -188,99 +188,100 @@ export default function EnvioScreen({ studentId }: { studentId: string }) {
         
         console.log('[DEBUG] IDs de instrumentos correspondentes ao aluno:', studentInstrumentIds);
 
-        // 1. Fetch Modules and Lessons FILTERED BY INSTRUMENT - NO FALLBACK
-        let modulesData: any = [];
-        
-        if (studentInstrumentIds.length > 0) {
-          // Only fetch if we have instrument IDs to filter
-          const query = supabase
-            .from('modules')
-            .select('*, lessons(*)')
-            .order('order', { ascending: true })
-            .in('instrument_id', studentInstrumentIds);
-          const result = await query;
-          modulesData = result.data || [];
-        }
-        
-        console.log('[DEBUG] Módulos retornados do banco:', modulesData);
-        
-        // Double client-side filter for safety
-        modulesData = (modulesData || []).filter((mod: any) => 
-          studentInstrumentIds.includes(mod.instrument_id)
-        );
+        // 1. Estrutura de MEUS CURSOS (course_modules/course_lessons/course_videos)
+        //    + liberação por aluno (student_course_video_access) + exercícios do aluno.
+        //    A Biblioteca Guiada NÃO é mais usada aqui.
+        const courseTrees: Module[] = [];
 
-        // 2. Fetch Student Lesson Access
-        const { data: accessData } = await supabase
-          .from('student_lessons')
-          .select('*')
-          .eq('student_id', studentId);
-
-        // 3. Fetch Student Exercises
         const { data: exercisesData } = await supabase
           .from('exercises')
           .select('*')
           .eq('student_id', studentId)
           .order('created_at', { ascending: false });
+        const allExercises: any[] = exercisesData || [];
 
-        if (modulesData) {
-          const assembledModules: Module[] = modulesData.map((mod: any) => {
-            const moduleLessons = mod.lessons.map((lesson: any) => {
-              const access = (accessData || []).find((a: any) => a.lesson_id === lesson.id) as StudentLessonRow | undefined;
-              const exercise = (exercisesData || []).find((e: any) => e.lesson_id === lesson.id) as ExerciseRow | undefined;
+        for (const cid of studentInstrumentIds) {
+          const [modsRes, lessonsRes, videosRes, accRes] = await Promise.all([
+            apiFetch(`/course-modules?course_id=${encodeURIComponent(cid)}`, { method: 'GET' }, { bearer: true, jsonBody: false, throwOnError: false }),
+            apiFetch(`/course-lessons?course_id=${encodeURIComponent(cid)}`, { method: 'GET' }, { bearer: true, jsonBody: false, throwOnError: false }),
+            apiFetch(`/course-videos?course_id=${encodeURIComponent(cid)}&include_legacy=false`, { method: 'GET' }, { bearer: true, jsonBody: false, throwOnError: false }),
+            apiFetch(`/course-videos/access?student_id=${encodeURIComponent(studentId)}&course_id=${encodeURIComponent(cid)}`, { method: 'GET' }, { bearer: true, jsonBody: false, throwOnError: false }),
+          ]);
+          const modsBody = modsRes && modsRes.ok ? await modsRes.json().catch(() => ({})) : {};
+          const lessonsBody = lessonsRes && lessonsRes.ok ? await lessonsRes.json().catch(() => ({})) : {};
+          const videosBody = videosRes && videosRes.ok ? await videosRes.json().catch(() => ({})) : {};
+          const accBody = accRes && accRes.ok ? await accRes.json().catch(() => ({})) : {};
 
-              let status: UnifiedLessonStatus = resolveLessonStatus({ access, exercise });
+          const mods: any[] = Array.isArray(modsBody?.data) ? modsBody.data : [];
+          const lsns: any[] = Array.isArray(lessonsBody?.data) ? lessonsBody.data : [];
+          const vids: any[] = Array.isArray(videosBody?.data) ? videosBody.data : [];
+          const accRows: any[] = Array.isArray(accBody?.data) ? accBody.data : [];
+          const releasedSet = new Set<string>();
+          for (const r of accRows) {
+            if (r?.course_video_id && r.is_released) releasedSet.add(String(r.course_video_id));
+          }
 
-              // Blindagem: sem coluna status, força uso de is_locked booleano do banco
-              if (access && (access.status === undefined || access.status === null || String(access.status).trim() === '')) {
-                if (access.is_completed === true) status = 'approved';
-                else if (typeof access.is_locked === 'boolean') status = access.is_locked ? 'locked' : 'unlocked';
-              }
+          for (const mod of mods) {
+            const moduleLessons: LessonSubmission[] = lsns
+              .filter((l: any) => l.module_id === mod.id)
+              .sort((a: any, b: any) => (a.order ?? 0) - (b.order ?? 0))
+              .map((lesson: any) => {
+                const videosOfLesson = vids.filter((v: any) => v.course_lesson_id === lesson.id && !v.is_legacy && v.video_url);
+                const hasReleased = videosOfLesson.some((v: any) => releasedSet.has(String(v.id)));
+                const exercise = allExercises.find((e: any) => e.course_lesson_id === lesson.id);
+                const exStatus = String(exercise?.status ?? '').trim().toLowerCase();
+                const status: UnifiedLessonStatus = exercise
+                  ? (exStatus === 'approved' ? 'approved'
+                     : exStatus === 'rejected' ? 'rejected'
+                     : 'pending_review')
+                  : (hasReleased ? 'unlocked' : 'locked');
+                return {
+                  id: lesson.id,
+                  title: lesson.title,
+                  status,
+                  type: 'video' as const,
+                  exercise_id: exercise?.id ?? null,
+                  exercise_video_url: exercise?.video_url ?? null,
+                  exercise_thumbnail_url: exercise?.thumbnail_url ?? null,
+                  exercise_feedback: exercise?.feedback ?? null,
+                };
+              });
 
-              return {
-                id: lesson.id,
-                title: lesson.title,
-                status,
-                type: 'video',
-                exercise_video_url: exercise?.video_url ?? exercise?.video_url ?? null,
-                exercise_thumbnail_url: exercise?.thumbnail_url ?? null
-              };
-            });
-
-            const allCompleted = moduleLessons.every((l: LessonSubmission) => l.status === 'approved');
-            const allLocked = moduleLessons.every((l: LessonSubmission) => l.status === 'locked');
+            const allCompleted = moduleLessons.length > 0 && moduleLessons.every((l) => l.status === 'approved');
+            const allLocked = moduleLessons.length > 0 && moduleLessons.every((l) => l.status === 'locked');
             let modStatus: Module['status'] = 'pending';
             if (allCompleted) modStatus = 'completed';
             else if (allLocked) modStatus = 'locked';
 
-            return {
+            courseTrees.push({
               id: mod.id,
               title: mod.title,
               status: modStatus,
-              lessons: moduleLessons
-            };
-          });
-
-          let shouldSet = true;
-          try {
-            const json = JSON.stringify(assembledModules);
-            if (lastModulesJsonRef.current && lastModulesJsonRef.current === json) shouldSet = false;
-            else lastModulesJsonRef.current = json;
-          } catch {}
-          if (shouldSet) {
-            setModules(assembledModules);
-            const firstPending = assembledModules.find(m => m.status === 'pending');
-            if (firstPending && openModules.length === 0) setOpenModules([firstPending.id]);
+              lessons: moduleLessons,
+            });
           }
-
-          const totalLessons = assembledModules.reduce((acc, m) => acc + m.lessons.length, 0);
-          const completedLessons = assembledModules.reduce((acc, m) => 
-            acc + m.lessons.filter(l => l.status === 'approved').length, 0
-          );
-          setProgress(totalLessons > 0 ? Math.round((completedLessons / totalLessons) * 100) : 0);
         }
 
-        if (exercisesData && exercisesData.length > 0) {
-          setLastVideo({ thumbnail: exercisesData[0].thumbnail_url || "https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=400" });
+        let shouldSet = true;
+        try {
+          const json = JSON.stringify(courseTrees);
+          if (lastModulesJsonRef.current && lastModulesJsonRef.current === json) shouldSet = false;
+          else lastModulesJsonRef.current = json;
+        } catch {}
+        if (shouldSet) {
+          setModules(courseTrees);
+          const firstPending = courseTrees.find(m => m.status === 'pending');
+          if (firstPending && openModules.length === 0) setOpenModules([firstPending.id]);
+        }
+
+        const totalLessons = courseTrees.reduce((acc, m) => acc + m.lessons.length, 0);
+        const completedLessons = courseTrees.reduce((acc, m) =>
+          acc + m.lessons.filter(l => l.status === 'approved').length, 0
+        );
+        setProgress(totalLessons > 0 ? Math.round((completedLessons / totalLessons) * 100) : 0);
+
+        if (allExercises.length > 0) {
+          setLastVideo({ thumbnail: allExercises[0].thumbnail_url || "https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=400" });
         }
 
       } catch (error) {
@@ -340,6 +341,16 @@ export default function EnvioScreen({ studentId }: { studentId: string }) {
       case 'completed': return "bg-[#22c55e] text-black";
       case 'pending': return "bg-[#eab308] text-black";
       case 'locked': return "bg-[#ef4444] text-white opacity-80";
+    }
+  };
+
+  const getLessonRowStyles = (status: UnifiedLessonStatus) => {
+    switch (status) {
+      case 'approved': return "bg-[#3b82f6]/10 border-[#3b82f6]/50";
+      case 'rejected': return "bg-[#ef4444]/10 border-[#ef4444]/50";
+      case 'pending_review': return "bg-[#eab308]/10 border-[#eab308]/40";
+      case 'unlocked': return "bg-[#f97316]/10 border-[#f97316]/40";
+      default: return "bg-black/40 border-white/5";
     }
   };
 
@@ -481,7 +492,7 @@ export default function EnvioScreen({ studentId }: { studentId: string }) {
       const formData = new FormData();
       formData.append('video', selectedFile, selectedFile.name);
       formData.append('student_id', studentId);
-      formData.append('lesson_id', selectedLessonForUpload.id);
+      formData.append('course_lesson_id', selectedLessonForUpload.id);
 
       console.log('[Upload][handleUpload] FormData preparado com sucesso. Iniciando requisição HTTP POST para /upload-exercise');
 
@@ -556,19 +567,19 @@ export default function EnvioScreen({ studentId }: { studentId: string }) {
     }
   };
 
-  const handleDeleteExercise = async (lessonId: string) => {
+  const handleDeleteExercise = async (lesson: LessonSubmission) => {
     if (!window.confirm('Deseja excluir este treino enviado?')) return;
     localMutationAtRef.current = Date.now();
     setModules(prev => prev.map(mod => ({
       ...mod,
-      lessons: (mod.lessons || []).map(l => l.id === lessonId
-        ? { ...l, status: 'unlocked' as UnifiedLessonStatus, exercise_video_url: null, exercise_thumbnail_url: null, has_exercise: false }
+      lessons: (mod.lessons || []).map(l => l.id === lesson.id
+        ? { ...l, status: 'unlocked' as UnifiedLessonStatus, exercise_id: null, exercise_video_url: null, exercise_thumbnail_url: null, has_exercise: false }
         : l)
     })));
     try {
       await apiFetch('/admin/delete-exercise', {
         method: 'DELETE',
-        body: JSON.stringify({ student_id: studentId, lesson_id: lessonId })
+        body: JSON.stringify({ student_id: studentId, exercise_id: lesson.exercise_id ?? null, course_lesson_id: lesson.id })
       }, { prefix: 'Falha ao excluir o treino', jsonBody: true, bearer: true });
       await fetchData();
     } catch (err) {
@@ -799,11 +810,12 @@ export default function EnvioScreen({ studentId }: { studentId: string }) {
             {openModules.includes(module.id) && module.status !== 'locked' && (
               <div className="p-2 space-y-2">
                 {module.lessons.map((lesson) => (
-                  <div key={lesson.id} className="flex items-center justify-between p-3 rounded-xl bg-black/40 border border-white/5">
+                  <div key={lesson.id} className={cn("rounded-xl border transition-colors", getLessonRowStyles(lesson.status))}>
+                    <div className="flex items-center justify-between p-3">
                     <div className="flex items-center gap-3 min-w-0">
                       {lesson.status === 'locked' ? (
                         <Lock className="w-4 h-4 text-[#ef4444] flex-shrink-0" />
-                      ) : (lesson.status === 'pending_review' || lesson.status === 'approved') && (lesson.exercise_video_url || lesson.exercise_thumbnail_url) ? (
+                      ) : (lesson.status === 'pending_review' || lesson.status === 'approved' || lesson.status === 'rejected') && (lesson.exercise_video_url || lesson.exercise_thumbnail_url) ? (
                         <div className="w-10 h-10 rounded-lg overflow-hidden flex-shrink-0 relative bg-zinc-800">
                           <img 
                             src={lesson.exercise_thumbnail_url || "https://images.unsplash.com/photo-1510915361894-db8b60106cb1?w=200"} 
@@ -828,18 +840,24 @@ export default function EnvioScreen({ studentId }: { studentId: string }) {
                         <div className="flex items-center gap-1.5 mt-0.5">
                           {lesson.status === 'approved' && (
                             <div className="flex items-center gap-1">
-                              <span className="text-[0.6875rem] text-[#22c55e] font-bold uppercase">Concluido</span>
-                              <CheckCircle2 className="w-3 h-3 text-[#22c55e] fill-[#22c55e]/10" />
+                              <span className="text-[0.6875rem] text-[#3b82f6] font-bold uppercase">Aprovado</span>
+                              <CheckCircle2 className="w-3 h-3 text-[#3b82f6] fill-[#3b82f6]/10" />
+                            </div>
+                          )}
+                          {lesson.status === 'rejected' && (
+                            <div className="flex items-center gap-1">
+                              <span className="text-[0.6875rem] text-[#ef4444] font-bold uppercase">Reprovado — envie outro</span>
+                              <X className="w-3 h-3 text-[#ef4444]" />
                             </div>
                           )}
                           {lesson.status === 'pending_review' && (
                             <div className="flex items-center gap-1">
-                              <span className="text-[0.6875rem] text-[#f97316] font-bold uppercase">Video Enviado</span>
-                              <CheckCircle2 className="w-3 h-3 text-[#f97316] fill-[#f97316]/10" />
+                              <span className="text-[0.6875rem] text-[#eab308] font-bold uppercase">Aguardando avaliação</span>
+                              <CheckCircle2 className="w-3 h-3 text-[#eab308] fill-[#eab308]/10" />
                             </div>
                           )}
                           {lesson.status === 'unlocked' && (
-                            <span className="text-[0.6875rem] text-zinc-500 font-bold uppercase">Aguardando Video</span>
+                            <span className="text-[0.6875rem] text-[#f97316] font-bold uppercase">Aguardando envio</span>
                           )}
                           {lesson.status === 'locked' && (
                             <span className="text-[0.6875rem] text-zinc-600 font-bold uppercase">Bloqueado</span>
@@ -851,28 +869,19 @@ export default function EnvioScreen({ studentId }: { studentId: string }) {
                     <div className="flex items-center gap-3 flex-shrink-0">
                       {lesson.status === 'approved' && (lesson.exercise_video_url ? (
                         <div className="flex items-center gap-2">
-                          <CheckCircle2 className="w-5 h-5 text-[#22c55e]" />
+                          <CheckCircle2 className="w-5 h-5 text-[#3b82f6]" />
                           <button
                             onClick={() => {
                               setSelectedExerciseForView({ id: lesson.id, title: lesson.title, video_url: lesson.exercise_video_url || null });
                               setViewExerciseModalOpen(true);
                             }}
-                            className="px-3 py-1.5 rounded-full border border-[#22c55e] text-[#22c55e] text-[0.6875rem] font-bold active:scale-95 transition-transform flex items-center gap-1"
+                            className="px-3 py-1.5 rounded-full border border-[#3b82f6] text-[#3b82f6] text-[0.6875rem] font-bold active:scale-95 transition-transform flex items-center gap-1"
                           >
                             <Play className="w-3 h-3 fill-current" />
                             Ver meu video
                           </button>
                           <button
-                            onClick={() => {
-                              setSelectedLessonForUpload({ id: lesson.id, title: lesson.title });
-                              setUploadModalOpen(true);
-                            }}
-                            className="px-3 py-1.5 rounded-full border border-zinc-600 text-zinc-400 text-[0.6875rem] font-bold active:scale-95 transition-transform hover:border-zinc-500 hover:text-zinc-300"
-                          >
-                            Reenviar
-                          </button>
-                          <button
-                            onClick={() => handleDeleteExercise(lesson.id)}
+                            onClick={() => handleDeleteExercise(lesson)}
                             className="w-8 h-8 rounded-full border border-red-500/30 text-red-500 flex items-center justify-center active:scale-95 transition-transform hover:bg-red-500/10"
                             title="Excluir treino enviado"
                           >
@@ -880,7 +889,7 @@ export default function EnvioScreen({ studentId }: { studentId: string }) {
                           </button>
                         </div>
                       ) : (
-                        <CheckCircle2 className="w-5 h-5 text-[#22c55e]" />
+                        <CheckCircle2 className="w-5 h-5 text-[#3b82f6]" />
                       ))}
                       {lesson.status === 'pending_review' && (
                         <div className="flex items-center gap-2">
@@ -889,7 +898,7 @@ export default function EnvioScreen({ studentId }: { studentId: string }) {
                               setSelectedExerciseForView({ id: lesson.id, title: lesson.title, video_url: lesson.exercise_video_url || null });
                               setViewExerciseModalOpen(true);
                             }}
-                            className="px-3 py-1.5 rounded-full border border-[#f97316] text-[#f97316] text-[0.6875rem] font-bold active:scale-95 transition-transform flex items-center gap-1"
+                            className="px-3 py-1.5 rounded-full border border-[#eab308] text-[#eab308] text-[0.6875rem] font-bold active:scale-95 transition-transform flex items-center gap-1"
                           >
                             <Play className="w-3 h-3 fill-current" />
                             Ver Envio
@@ -904,7 +913,38 @@ export default function EnvioScreen({ studentId }: { studentId: string }) {
                             Reenviar
                           </button>
                           <button
-                            onClick={() => handleDeleteExercise(lesson.id)}
+                            onClick={() => handleDeleteExercise(lesson)}
+                            className="w-8 h-8 rounded-full border border-red-500/30 text-red-500 flex items-center justify-center active:scale-95 transition-transform hover:bg-red-500/10"
+                            title="Excluir treino enviado"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                      {lesson.status === 'rejected' && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => {
+                              setSelectedExerciseForView({ id: lesson.id, title: lesson.title, video_url: lesson.exercise_video_url || null });
+                              setViewExerciseModalOpen(true);
+                            }}
+                            className="px-3 py-1.5 rounded-full border border-[#ef4444] text-[#ef4444] text-[0.6875rem] font-bold active:scale-95 transition-transform flex items-center gap-1"
+                          >
+                            <Play className="w-3 h-3 fill-current" />
+                            Ver Envio
+                          </button>
+                          <button
+                            onClick={() => {
+                              setSelectedLessonForUpload({ id: lesson.id, title: lesson.title });
+                              setUploadModalOpen(true);
+                            }}
+                            className="px-3 py-1.5 rounded-full bg-[#ef4444] text-white text-[0.6875rem] font-bold active:scale-95 transition-transform flex items-center gap-1"
+                          >
+                            <Upload className="w-3 h-3" />
+                            Reenviar
+                          </button>
+                          <button
+                            onClick={() => handleDeleteExercise(lesson)}
                             className="w-8 h-8 rounded-full border border-red-500/30 text-red-500 flex items-center justify-center active:scale-95 transition-transform hover:bg-red-500/10"
                             title="Excluir treino enviado"
                           >
@@ -932,6 +972,16 @@ export default function EnvioScreen({ studentId }: { studentId: string }) {
                         </button>
                       )}
                     </div>
+                    </div>
+                    {lesson.exercise_feedback && (lesson.status === 'approved' || lesson.status === 'rejected') && (
+                      <div className={cn(
+                        "mx-3 mb-3 flex items-start gap-2 text-xs rounded-lg p-2.5 border",
+                        lesson.status === 'approved' ? "text-[#3b82f6] border-[#3b82f6]/25 bg-[#3b82f6]/5" : "text-[#ef4444] border-[#ef4444]/25 bg-[#ef4444]/5"
+                      )}>
+                        <MessageCircle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+                        <span className="whitespace-pre-wrap break-words leading-snug">{lesson.exercise_feedback}</span>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
