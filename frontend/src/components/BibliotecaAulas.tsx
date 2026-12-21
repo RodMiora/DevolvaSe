@@ -6,7 +6,6 @@ import {
   Plus,
   PlusCircle,
   FileText,
-  Music,
   Trash2,
   Save,
   Pencil,
@@ -14,8 +13,8 @@ import {
   RefreshCw,
   BookA,
   Download,
-  Play,
-  Pause,
+  Link2,
+  ExternalLink,
   AlertTriangle,
   Sparkles,
   Layers3,
@@ -73,6 +72,13 @@ type ModuleRow = {
   lessons?: LessonRow[];
 };
 
+type SupportLink = {
+  url: string;
+  title?: string | null;
+  thumbnail?: string | null;
+  provider?: string | null;
+};
+
 type LessonRow = {
   id: string;
   module_id: string;
@@ -83,8 +89,8 @@ type LessonRow = {
   difficulty?: "beginner" | "intermediate" | "advanced" | string;
   sheet_pdf_url?: string | null;
   sheet_pdf_name?: string | null;
-  backing_track_url?: string | null;
-  backing_track_name?: string | null;
+  suggested_songs?: string | null;
+  support_links?: SupportLink[] | null;
   video_url?: string | null;
   order?: number;
 };
@@ -508,9 +514,9 @@ function SortableLessonCard(props: SortableLessonCardProps) {
                 <FileText className="w-2.5 h-2.5" /> PDF
               </span>
             )}
-            {lesson.backing_track_url && (
+            {(lesson.support_links?.length ?? 0) > 0 && (
               <span className="inline-flex items-center gap-1 text-purple-400/90">
-                <Music className="w-2.5 h-2.5" /> Áudio
+                <Link2 className="w-2.5 h-2.5" /> {lesson.support_links?.length} link{(lesson.support_links?.length ?? 0) > 1 ? "s" : ""}
               </span>
             )}
           </div>
@@ -1455,53 +1461,57 @@ function AddModuleButton({ instrumentId, onCreated }: { instrumentId: string | n
 function AddLessonButton({ moduleId, instrumentId, onCreated }: { moduleId: string | null; instrumentId: string | null; onCreated: () => void }) {
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
+  const [suggestedSongs, setSuggestedSongs] = useState("");
   const [saving, setSaving] = useState(false);
 
   async function save() {
     if (!moduleId || !title.trim()) return;
     setSaving(true);
     try {
-      // Insere a aula diretamente (RPC insert_lesson já existente? Para simplificar,
-      // usamos POST direto via rpc ou insert padrão — aqui usamos um endpoint manual para não depender de RPC)
-      const body: Record<string, any> = {
-        module_id: moduleId,
-        title: title.trim(),
-        description: "",
-        instrument_id: instrumentId,
-      };
+      // Cria a aula com os campos da Biblioteca (inclui músicas sugeridas).
       const res = await apiFetch(
-        "/lessons/create",
-        { method: "POST", body },
+        "/admin/library/create-lesson",
+        {
+          method: "POST",
+          body: {
+            module_id: moduleId,
+            title: title.trim(),
+            description: "",
+            suggested_songs: suggestedSongs.trim(),
+          },
+        },
         { throwOnError: false, prefix: "Erro ao criar aula" }
       );
-      if (!res || !res.ok) {
-        // Fallback: usa o endpoint upload-lesson-video com file vazio? Não, pois requer vídeo.
-        // Tenta RPC insert_lesson (igual ao create_module do projeto)
+      if (res && res.ok) {
+        setTitle("");
+        setSuggestedSongs("");
+        setOpen(false);
+        onCreated();
+      } else {
+        // Fallback: endpoint genérico de criação (sem os campos da Biblioteca)
         try {
           const res2 = await apiFetch(
-            "/admin/library/create-lesson",
+            "/lessons/create",
             {
               method: "POST",
               body: {
                 module_id: moduleId,
                 title: title.trim(),
                 description: "",
+                instrument_id: instrumentId,
               },
             },
             { throwOnError: false, prefix: "Erro ao criar aula" }
           );
           if (res2 && res2.ok) {
             setTitle("");
+            setSuggestedSongs("");
             setOpen(false);
             onCreated();
           }
         } catch (e2) {
           apiAlert("Erro ao criar aula", e2);
         }
-      } else {
-        setTitle("");
-        setOpen(false);
-        onCreated();
       }
     } catch (e) {
       apiAlert("Erro ao criar aula", e);
@@ -1533,6 +1543,16 @@ function AddLessonButton({ moduleId, instrumentId, onCreated }: { moduleId: stri
             placeholder="Ex: Forma do acorde Dm + pestana com dedo 1"
             className="w-full px-3 py-2.5 rounded-xl bg-zinc-900 border border-white/5 focus:border-[#22c55e]/40 outline-none text-white text-sm"
           />
+          <div className="mt-4">
+            <Label>Músicas sugeridas (opcional)</Label>
+            <textarea
+              value={suggestedSongs}
+              onChange={(e) => setSuggestedSongs(e.target.value)}
+              rows={3}
+              placeholder={"Ex: Evidências — Chitãozinho & Xororó\nTrem Bala — Ana Vilela"}
+              className="w-full px-3 py-2.5 rounded-xl bg-zinc-900 border border-white/5 focus:border-[#22c55e]/40 outline-none text-white text-sm resize-y"
+            />
+          </div>
           <div className="mt-5 flex justify-end gap-2">
             <button
               onClick={() => setOpen(false)}
@@ -1803,22 +1823,26 @@ function LessonEditor({
   // Modo de exibição (padrão) vs edição — evita toques acidentais, principalmente no celular.
   const [isEditing, setIsEditing] = useState(false);
 
+  const [suggestedSongs, setSuggestedSongs] = useState(lessonRow?.suggested_songs || "");
+  const [links, setLinks] = useState<SupportLink[]>(lessonRow?.support_links || []);
+  const [linkInput, setLinkInput] = useState("");
+  const [linkLoading, setLinkLoading] = useState(false);
+
   const [sheetUrl, setSheetUrl] = useState(lessonRow?.sheet_pdf_url || null);
   const [sheetName, setSheetName] = useState(lessonRow?.sheet_pdf_name || null);
   const [sheetUploading, setSheetUploading] = useState(false);
   const [sheetDrag, setSheetDrag] = useState(false);
   const sheetInputRef = useRef<HTMLInputElement>(null);
-
-  const [audioUrl, setAudioUrl] = useState(lessonRow?.backing_track_url || null);
-  const [audioName, setAudioName] = useState(lessonRow?.backing_track_name || null);
-  const [audioUploading, setAudioUploading] = useState(false);
-  const [audioDrag, setAudioDrag] = useState(false);
-  const audioInputRef = useRef<HTMLInputElement>(null);
-  const audioRef = useRef<HTMLAudioElement>(null);
-  const [playingAudio, setPlayingAudio] = useState(false);
+  // Links já apagados no banco nesta sessão (o linkRow em memória ainda está velho).
+  const deletedLinksRef = useRef<string[]>([]);
+  const lastLessonIdRef = useRef<string | null>(null);
 
   const resetFromRow = useCallback(() => {
     if (!lessonRow) return;
+    if (lastLessonIdRef.current !== lessonRow.id) {
+      lastLessonIdRef.current = lessonRow.id;
+      deletedLinksRef.current = [];
+    }
     setTitle(lessonRow.title || "");
     setDescription(lessonRow.description || "");
     setLongDescription(lessonRow.long_description || "");
@@ -1828,10 +1852,12 @@ function LessonEditor({
         ? (lessonRow.difficulty as any)
         : "beginner") || "beginner"
     );
+    setSuggestedSongs(lessonRow.suggested_songs || "");
+    const rowLinks = Array.isArray(lessonRow.support_links) ? lessonRow.support_links : [];
+    setLinks(rowLinks.filter((l) => !deletedLinksRef.current.includes(l.url)));
     setSheetUrl(lessonRow.sheet_pdf_url || null);
     setSheetName(lessonRow.sheet_pdf_name || null);
-    setAudioUrl(lessonRow.backing_track_url || null);
-    setAudioName(lessonRow.backing_track_name || null);
+    setLinkInput("");
   }, [lessonRow]);
 
   useEffect(() => {
@@ -1857,25 +1883,27 @@ function LessonEditor({
             long_description: longDescription || null,
             objectives: objectives || null,
             difficulty,
+            suggested_songs: suggestedSongs || null,
+            support_links: links,
             sheet_pdf_url: sheetUrl,
             sheet_pdf_name: sheetName,
-            backing_track_url: audioUrl,
-            backing_track_name: audioName,
           },
         },
         { throwOnError: false, prefix: "Erro ao salvar aula" }
       );
       if (res && res.ok) {
         const note = (await res.json().catch(() => null))?.note;
-        if (note && note.includes("new_columns_missing_only")) {
+        if (note && (note.includes("new_columns_missing_only") || note.includes("legacy_only_applied"))) {
           alert(
             "⚠️ Campos novos da Biblioteca não foram salvos no banco ainda.\n\n" +
-              "Aplique a migration SQL '20260816180000_biblioteca_aulas.sql' no Supabase para habilitar PDF, backing track e descrições completas.\n" +
+              "Aplique as migrations SQL no Supabase (pasta supabase/migrations) para habilitar PDF, músicas sugeridas, links de suporte e descrições completas.\n" +
               "(O título e descrição legado foram salvos normalmente.)"
           );
         } else {
           alert("✅ Aula salva com sucesso!");
         }
+        // O banco agora tem a lista definitiva de links.
+        deletedLinksRef.current = [];
         onSaved();
         setIsEditing(false);
       }
@@ -1886,7 +1914,7 @@ function LessonEditor({
     }
   }
 
-  async function handleFiles(files: FileList | File[] | null, kind: "sheet" | "audio") {
+  async function handleSheetFiles(files: FileList | File[] | null) {
     if (!files) return;
     const file = (files as File[])[0] || (files as FileList)[0] || null;
     if (!file) return;
@@ -1894,35 +1922,22 @@ function LessonEditor({
       alert("Erro: identidade da aula não carregada. Recarregue a página.");
       return;
     }
-    if (kind === "sheet") {
-      if (!(file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"))) {
-        alert("Arquivo inválido: a cifra/tablatura precisa ser PDF.");
-        return;
-      }
-      if (file.size > 30 * 1024 * 1024) {
-        alert("PDF muito grande. Tamanho máximo permitido: 30 MB.");
-        return;
-      }
-    } else {
-      if (!/\.(mp3|m4a|wav|ogg|aac|flac)$/i.test(file.name) && !(file.type || "").startsWith("audio")) {
-        alert("Arquivo inválido: o backing track precisa ser áudio (MP3, M4A, WAV ou OGG).");
-        return;
-      }
-      if (file.size > 20 * 1024 * 1024) {
-        alert("Áudio muito grande. Tamanho máximo permitido: 20 MB.");
-        return;
-      }
+    if (!(file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"))) {
+      alert("Arquivo inválido: a cifra/tablatura precisa ser PDF.");
+      return;
+    }
+    if (file.size > 30 * 1024 * 1024) {
+      alert("PDF muito grande. Tamanho máximo permitido: 30 MB.");
+      return;
     }
 
-    if (kind === "sheet") setSheetUploading(true);
-    else setAudioUploading(true);
-
+    setSheetUploading(true);
     try {
       const fd = new FormData();
       fd.append("instrument_id", instrumentId);
       fd.append("module_id", moduleId);
       fd.append("lesson_id", lessonRow.id);
-      fd.append("material_type", kind === "sheet" ? "sheet_pdf" : "backing_track");
+      fd.append("material_type", "sheet_pdf");
       fd.append("file", file);
       const res = await apiFetch(
         "/admin/library/upload-material",
@@ -1936,15 +1951,10 @@ function LessonEditor({
       if (res && res.ok) {
         const data = await res.json().catch(() => ({}));
         if (data?.public_url) {
-          if (kind === "sheet") {
-            setSheetUrl(data.public_url);
-            setSheetName(data.original_filename || file.name);
-          } else {
-            setAudioUrl(data.public_url);
-            setAudioName(data.original_filename || file.name);
-          }
+          setSheetUrl(data.public_url);
+          setSheetName(data.original_filename || file.name);
           alert(
-            `✅ Arquivo enviado!\n\n` +
+            `✅ PDF enviado!\n\n` +
               `Armazenado em: library_materials/${instrumentId?.slice(0, 6)}…/${moduleId?.slice(0, 6)}…/${lessonRow.id.slice(0, 6)}…/\n\n` +
               `Clique em "Salvar aula" para gravar a referência definitivamente.`
           );
@@ -1953,48 +1963,74 @@ function LessonEditor({
     } catch (e) {
       apiAlert("Erro ao enviar arquivo", e);
     } finally {
-      if (kind === "sheet") setSheetUploading(false);
-      else setAudioUploading(false);
+      setSheetUploading(false);
     }
   }
 
-  async function removeMaterial(kind: "sheet" | "audio") {
+  /** Lê o link no backend (título + miniatura) e adiciona à lista. */
+  async function addLink() {
+    const raw = linkInput.trim();
+    if (!raw) return;
+    setLinkLoading(true);
+    let preview: {
+      url?: string;
+      title?: string | null;
+      thumbnail?: string | null;
+      provider?: string | null;
+    } | null = null;
+    try {
+      const res = await apiFetch(
+        "/admin/library/link-preview",
+        { method: "POST", body: { url: raw } },
+        { throwOnError: false, prefix: "Erro ao ler o link" }
+      );
+      if (res && res.ok) preview = await res.json().catch(() => null);
+    } catch {
+      // Sem prévia: o link entra mesmo assim
+    }
+    const url: string = preview?.url || (raw.startsWith("http") ? raw : `https://${raw}`);
+    setLinks((prev) =>
+      prev.some((l) => l.url === url)
+        ? prev
+        : [
+            ...prev,
+            {
+              url,
+              title: preview?.title || null,
+              thumbnail: preview?.thumbnail || null,
+              provider: preview?.provider || null,
+            },
+          ]
+    );
+    setLinkInput("");
+    setLinkLoading(false);
+  }
+
+  /** Remove o link e apaga no banco na hora (não fica link removido acumulado). */
+  async function removeLink(index: number) {
     if (!lessonRow) return;
-    const prev = kind === "sheet" ? sheetUrl : audioUrl;
-    if (!prev) return;
-    if (!confirm(`Remover ${kind === "sheet" ? "o PDF de cifras" : "o backing track"} dessa aula?`)) return;
-    // Tenta extrair r2_key para deletar do R2
-    let r2Key = "";
+    const removed = links[index];
+    const next = links.filter((_, i) => i !== index);
+    setLinks(next);
     try {
-      const pubBase = (window as any).ENV_LIB_PUB?.PUBLIC || "";
-      // Se não temos a ENV, tenta extrair da URL pela posição após .dev/ ou .r2.cloudflarestorage.com/bucketname/
-      // O backend retorna r2_key no upload, mas após refresh não temos mais. Deleta apenas a referência do banco (seguro).
-      void pubBase;
-    } catch {
-      // noop
+      const res = await apiFetch(
+        `/admin/library/lessons/${lessonRow.id}`,
+        { method: "PATCH", body: { support_links: next } },
+        { throwOnError: false, prefix: "Erro ao remover link" }
+      );
+      if (!res || !res.ok) throw new Error(`HTTP ${res?.status ?? "?"}`);
+      if (removed) deletedLinksRef.current.push(removed.url);
+    } catch (e) {
+      setLinks(links);
+      apiAlert("Erro ao remover link", e);
     }
-    try {
-      if (r2Key) {
-        await apiFetch(
-          `/admin/library/material?r2_key=${encodeURIComponent(r2Key)}&lesson_id=${encodeURIComponent(lessonRow.id)}&material_type=${kind === "sheet" ? "sheet_pdf" : "backing_track"}`,
-          { method: "DELETE" },
-          { throwOnError: false }
-        );
-      }
-    } catch {
-      // noop
-    }
-    if (kind === "sheet") {
-      setSheetUrl(null);
-      setSheetName(null);
-    } else {
-      setAudioUrl(null);
-      setAudioName(null);
-      if (audioRef.current) {
-        try { audioRef.current.pause(); } catch { /* noop */ }
-      }
-      setPlayingAudio(false);
-    }
+  }
+
+  async function removeSheet() {
+    if (!lessonRow || !sheetUrl) return;
+    if (!confirm("Remover o PDF de cifras dessa aula?")) return;
+    setSheetUrl(null);
+    setSheetName(null);
     alert("Referência removida. Clique em 'Salvar aula' para confirmar no banco.");
   }
 
@@ -2023,9 +2059,9 @@ function LessonEditor({
                 <FileText className="w-3 h-3" /> Cifra/Tablatura anexada
               </span>
             )}
-            {audioUrl && (
+            {links.length > 0 && (
               <span className="inline-flex items-center gap-1 text-purple-400/90 font-bold">
-                <Music className="w-3 h-3" /> Backing track anexado
+                <Link2 className="w-3 h-3" /> {links.length} link{links.length > 1 ? "s" : ""} de suporte
               </span>
             )}
           </div>
@@ -2091,6 +2127,11 @@ function LessonEditor({
             <ValueBox muted={!objectives}>{objectives || "Sem objetivos definidos"}</ValueBox>
           </div>
 
+          <div>
+            <Label>Músicas sugeridas</Label>
+            <ValueBox muted={!suggestedSongs}>{suggestedSongs || "Nenhuma música sugerida"}</ValueBox>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
             {/* Cifra / PDF */}
             <div>
@@ -2130,46 +2171,49 @@ function LessonEditor({
               )}
             </div>
 
-            {/* Backing track */}
-            <div>
+            {/* Links de suporte */}
+            <div className="md:col-span-2">
               <Label>
                 <span className="inline-flex items-center gap-1.5">
-                  <Music className="w-3.5 h-3.5 text-purple-400" /> Backing Track (áudio MP3)
+                  <Link2 className="w-3.5 h-3.5 text-purple-400" /> Links de suporte
                 </span>
               </Label>
-              {audioUrl ? (
-                <div className="rounded-2xl border border-purple-500/20 bg-purple-500/[0.05] p-4 space-y-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-11 h-11 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center shrink-0">
-                      <Music className="w-5 h-5 text-purple-400" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-sm font-bold text-white truncate">{audioName || "backing_track.mp3"}</div>
-                    </div>
+              {links.length > 0 ? (
+                <div className="space-y-2">
+                  {links.map((l, i) => (
                     <a
-                      href={audioUrl || undefined}
+                      key={`${l.url}-${i}`}
+                      href={l.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-[11px] font-bold text-zinc-300 hover:bg-white/10 hover:text-white transition shrink-0"
+                      className="flex items-center gap-3 p-3 rounded-2xl border border-purple-500/20 bg-purple-500/[0.05] hover:bg-purple-500/[0.1] transition min-w-0"
                     >
-                      <Download className="w-3 h-3" /> Baixar
+                      <div className="w-20 h-14 rounded-xl overflow-hidden bg-zinc-900 border border-white/10 shrink-0 flex items-center justify-center">
+                        {l.thumbnail ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={l.thumbnail} alt="" className="w-full h-full object-cover" loading="lazy" />
+                        ) : (
+                          <Link2 className="w-5 h-5 text-purple-400/70" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm font-bold text-white break-words">
+                          {l.title || l.url}
+                        </div>
+                        {l.provider && (
+                          <div className="text-[11px] text-purple-400/80 uppercase font-bold tracking-wide mt-0.5">
+                            {l.provider}
+                          </div>
+                        )}
+                        <div className="text-[11px] text-zinc-500 truncate">{l.url}</div>
+                      </div>
+                      <ExternalLink className="w-4 h-4 text-zinc-500 shrink-0" />
                     </a>
-                  </div>
-                  <audio
-                    ref={audioRef}
-                    src={audioUrl || undefined}
-                    onPlay={() => setPlayingAudio(true)}
-                    onPause={() => setPlayingAudio(false)}
-                    onEnded={() => setPlayingAudio(false)}
-                    controls
-                    className="w-full rounded-xl"
-                  >
-                    Seu navegador não suporta tag de áudio.
-                  </audio>
+                  ))}
                 </div>
               ) : (
                 <div className="rounded-2xl border border-dashed border-white/10 bg-zinc-900/30 px-4 py-6 text-center text-[12px] text-zinc-500">
-                  Nenhum backing track anexado
+                  Nenhum link de suporte adicionado
                 </div>
               )}
             </div>
@@ -2249,6 +2293,20 @@ function LessonEditor({
           />
         </div>
 
+        <div>
+          <Label>Músicas sugeridas</Label>
+          <textarea
+            value={suggestedSongs ?? ""}
+            onChange={(e) => setSuggestedSongs(e.target.value)}
+            rows={3}
+            placeholder="Ex: Evidências — Chitãozinho & Xororó&#10;Trem Bala — Ana Vilela"
+            className="w-full px-3.5 py-3 rounded-xl bg-zinc-900 border border-white/5 focus:border-[#f97316]/40 outline-none text-white text-sm resize-y"
+          />
+          <div className="text-[11px] text-zinc-500 mt-1.5 ml-0.5">
+            Escreva livremente as músicas que combinam com esta aula (uma por linha).
+          </div>
+        </div>
+
         {/* UPLOADS */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
           {/* ===== PDF / CIFRA ===== */}
@@ -2265,7 +2323,7 @@ function LessonEditor({
                   type="file"
                   accept="application/pdf,.pdf"
                   className="hidden"
-                  onChange={(e) => handleFiles(e.target.files, "sheet")}
+                  onChange={(e) => handleSheetFiles(e.target.files)}
                 />
                 <div
                   onClick={() => sheetInputRef.current?.click()}
@@ -2274,7 +2332,7 @@ function LessonEditor({
                   onDrop={(e) => {
                     e.preventDefault();
                     setSheetDrag(false);
-                    handleFiles(e.dataTransfer.files, "sheet");
+                    handleSheetFiles(e.dataTransfer.files);
                   }}
                   className={cn(
                     "cursor-pointer rounded-2xl border-2 border-dashed px-4 py-8 text-center transition",
@@ -2325,7 +2383,7 @@ function LessonEditor({
                       <Download className="w-3 h-3" /> Baixar
                     </a>
                     <button
-                      onClick={() => removeMaterial("sheet")}
+                      onClick={() => removeSheet()}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20 text-[11px] font-bold text-red-300 hover:bg-red-500/20 transition"
                     >
                       <Trash2 className="w-3 h-3" /> Remover
@@ -2341,114 +2399,93 @@ function LessonEditor({
             )}
           </div>
 
-          {/* ===== BACKING TRACK ===== */}
-          <div>
+          {/* ===== LINKS DE SUPORTE ===== */}
+          <div className="md:col-span-2">
             <Label>
               <span className="inline-flex items-center gap-1.5">
-                <Music className="w-3.5 h-3.5 text-purple-400" /> Backing Track (áudio MP3)
+                <Link2 className="w-3.5 h-3.5 text-purple-400" /> Links de suporte
               </span>
             </Label>
-            {!audioUrl ? (
-              <>
-                <input
-                  ref={audioInputRef}
-                  type="file"
-                  accept="audio/*,.mp3,.m4a,.wav,.ogg,.aac,.flac"
-                  className="hidden"
-                  onChange={(e) => handleFiles(e.target.files, "audio")}
-                />
-                <div
-                  onClick={() => audioInputRef.current?.click()}
-                  onDragOver={(e) => { e.preventDefault(); setAudioDrag(true); }}
-                  onDragLeave={() => setAudioDrag(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setAudioDrag(false);
-                    handleFiles(e.dataTransfer.files, "audio");
-                  }}
-                  className={cn(
-                    "cursor-pointer rounded-2xl border-2 border-dashed px-4 py-8 text-center transition",
-                    audioUploading
-                      ? "border-purple-500/60 bg-purple-500/[0.04]"
-                      : audioDrag
-                        ? "border-purple-400 bg-purple-500/[0.07] scale-[1.01]"
-                        : "border-white/10 bg-zinc-900/40 hover:border-white/20 hover:bg-zinc-900/70"
-                  )}
-                >
-                  {audioUploading ? (
-                    <div className="flex flex-col items-center gap-2">
-                      <RefreshCw className="w-8 h-8 text-purple-400 animate-spin" />
-                      <div className="text-sm font-bold text-purple-300">Enviando áudio…</div>
-                      <div className="text-[11px] text-zinc-500">Máx 20 MB · MP3/M4A/WAV</div>
-                    </div>
-                  ) : (
-                    <>
-                      <UploadCloud className="w-9 h-9 mx-auto text-purple-400/90 mb-1.5" />
-                      <div className="text-sm font-bold text-white">Arraste o áudio aqui</div>
-                      <div className="text-[11.5px] text-zinc-500 mt-1">
-                        ou <span className="text-purple-400 font-semibold">clique para selecionar</span>
-                      </div>
-                      <div className="text-[10.5px] text-zinc-600 mt-2">
-                        Backing track em MP3/M4A/WAV · máx 20 MB
-                      </div>
-                    </>
-                  )}
-                </div>
-              </>
-            ) : (
-              <div className="rounded-2xl border border-purple-500/20 bg-purple-500/[0.05] p-4 space-y-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-11 h-11 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center shrink-0">
-                    <Music className="w-5 h-5 text-purple-400" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm font-bold text-white truncate">{audioName || "backing_track.mp3"}</div>
-                    <div className="text-[11px] text-purple-400/90 flex items-center gap-1">
-                      <AlertTriangle className="w-3 h-3 opacity-70" /> Lembre de clicar em "Salvar aula"
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => {
-                        const a = audioRef.current;
-                        if (!a || !audioUrl) return;
-                        try {
-                          if (a.paused) { a.play().then(() => setPlayingAudio(true)).catch(() => setPlayingAudio(false)); }
-                          else { a.pause(); setPlayingAudio(false); }
-                        } catch { setPlayingAudio(false); }
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-purple-500/10 border border-purple-500/20 text-[11px] font-bold text-purple-300 hover:bg-purple-500/20 transition"
-                    >
-                      {playingAudio ? <><Pause className="w-3 h-3" /> Pausar</> : <><Play className="w-3 h-3" /> Ouvir</>}
-                    </button>
-                    <a
-                      href={audioUrl || undefined}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/10 text-[11px] font-bold text-zinc-300 hover:bg-white/10 hover:text-white transition"
-                    >
-                      <Download className="w-3 h-3" /> Baixar
-                    </a>
-                    <button
-                      onClick={() => removeMaterial("audio")}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20 text-[11px] font-bold text-red-300 hover:bg-red-500/20 transition"
-                    >
-                      <Trash2 className="w-3 h-3" /> Remover
-                    </button>
-                  </div>
-                </div>
 
-                <audio
-                  ref={audioRef}
-                  src={audioUrl || undefined}
-                  onPlay={() => setPlayingAudio(true)}
-                  onPause={() => setPlayingAudio(false)}
-                  onEnded={() => setPlayingAudio(false)}
-                  controls
-                  className="w-full rounded-xl"
-                >
-                  Seu navegador não suporta tag de áudio.
-                </audio>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                value={linkInput}
+                onChange={(e) => setLinkInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void addLink();
+                  }
+                }}
+                placeholder="Cole o link (YouTube, etc.) e clique em Adicionar"
+                inputMode="url"
+                className="flex-1 min-w-0 px-3.5 py-3 rounded-xl bg-zinc-900 border border-white/5 focus:border-purple-400/40 outline-none text-white text-sm"
+              />
+              <button
+                type="button"
+                onClick={() => void addLink()}
+                disabled={linkLoading || !linkInput.trim()}
+                className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-200 text-sm font-bold hover:bg-purple-500/25 transition disabled:opacity-50 whitespace-nowrap min-h-[44px]"
+              >
+                {linkLoading ? (
+                  <><RefreshCw className="w-4 h-4 animate-spin" /> Lendo…</>
+                ) : (
+                  <><Plus className="w-4 h-4" /> Adicionar link</>
+                )}
+              </button>
+            </div>
+            <div className="text-[11px] text-zinc-500 mt-1.5 ml-0.5">
+              Ao adicionar, o sistema lê o link e mostra o nome da música e a miniatura. Você pode adicionar quantos links quiser.
+            </div>
+
+            {links.length > 0 && (
+              <div className="mt-3 space-y-2">
+                {links.map((l, i) => (
+                  <div
+                    key={`${l.url}-${i}`}
+                    className="flex items-center gap-3 p-3 rounded-2xl border border-purple-500/20 bg-purple-500/[0.05] min-w-0"
+                  >
+                    <div className="w-20 h-14 rounded-xl overflow-hidden bg-zinc-900 border border-white/10 shrink-0 flex items-center justify-center">
+                      {l.thumbnail ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={l.thumbnail} alt="" className="w-full h-full object-cover" loading="lazy" />
+                      ) : (
+                        <Link2 className="w-5 h-5 text-purple-400/70" />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-bold text-white break-words">{l.title || l.url}</div>
+                      {l.provider && (
+                        <div className="text-[11px] text-purple-400/80 uppercase font-bold tracking-wide mt-0.5">
+                          {l.provider}
+                        </div>
+                      )}
+                      <div className="text-[11px] text-zinc-500 truncate">{l.url}</div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <a
+                        href={l.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-9 h-9 inline-flex items-center justify-center rounded-lg bg-white/5 border border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white transition"
+                        title="Abrir link"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => void removeLink(i)}
+                        className="w-9 h-9 inline-flex items-center justify-center rounded-lg bg-red-500/10 border border-red-500/20 text-red-300 hover:bg-red-500/20 transition"
+                        title="Remover link"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                <div className="text-[11px] text-purple-400/90 flex items-center gap-1 ml-0.5">
+                  <AlertTriangle className="w-3 h-3 opacity-70" /> Links novos entram no banco ao clicar em &quot;Salvar aula&quot;; os removidos são apagados na hora.
+                </div>
               </div>
             )}
           </div>

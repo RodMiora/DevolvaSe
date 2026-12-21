@@ -835,8 +835,14 @@ class LessonLibraryUpdate(BaseModel):
     sheet_pdf_name: Optional[str] = None
     backing_track_url: Optional[str] = None
     backing_track_name: Optional[str] = None
+    suggested_songs: Optional[str] = None
+    support_links: Optional[List[dict]] = None
     order: Optional[int] = None
     module_id: Optional[str] = None
+
+
+class LinkPreviewRequest(BaseModel):
+    url: str
 
 
 class LessonUpdate(BaseModel):
@@ -3202,6 +3208,10 @@ async def admin_library_update_lesson(lesson_id: str, data: LessonLibraryUpdate)
             update_data["backing_track_url"] = data.backing_track_url
         if data.backing_track_name is not None:
             update_data["backing_track_name"] = data.backing_track_name
+        if data.suggested_songs is not None:
+            update_data["suggested_songs"] = data.suggested_songs
+        if data.support_links is not None:
+            update_data["support_links"] = data.support_links
         if not update_data:
             return {"success": True, "lesson": res.data[0], "note": "no_changes"}
 
@@ -3226,6 +3236,147 @@ async def admin_library_update_lesson(lesson_id: str, data: LessonLibraryUpdate)
     except Exception as e:
         print(f"[library] ERRO atualiza aula (outer): {type(e).__name__}: {str(e)[:200]}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ---------- Preview de link (links de suporte das aulas) ----------
+_YT_ID_RE = re.compile(
+    r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|embed/|live/)|youtu\.be/)([A-Za-z0-9_-]{6,})"
+)
+_VIMEO_ID_RE = re.compile(r"vimeo\.com/(?:video/)?(\d+)")
+
+
+def _is_safe_public_url(url: str) -> bool:
+    """Bloqueia hosts locais/privados (evita SSRF básico)."""
+    try:
+        from urllib.parse import urlparse
+        import ipaddress
+        import socket
+        p = urlparse(url)
+        if p.scheme not in ("http", "https"):
+            return False
+        host = p.hostname or ""
+        if not host or host in ("localhost", "127.0.0.1", "0.0.0.0"):
+            return False
+        if host.endswith(".local") or host.endswith(".internal"):
+            return False
+        try:
+            for info in socket.getaddrinfo(host, None):
+                ip = ipaddress.ip_address(info[4][0])
+                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                    return False
+        except Exception:
+            # Se não resolvermos o host, deixamos o httpx decidir
+            pass
+        return True
+    except Exception:
+        return False
+
+
+def _extract_html_meta(html: str) -> dict:
+    def _meta(prop: str) -> Optional[str]:
+        m = re.search(
+            r'<meta[^>]+(?:property|name)=["\']' + re.escape(prop) + r'["\'][^>]*content=["\']([^"\']+)["\']',
+            html, re.IGNORECASE,
+        )
+        if not m:
+            m = re.search(
+                r'<meta[^>]+content=["\']([^"\']+)["\'][^>]*(?:property|name)=["\']' + re.escape(prop) + r'["\']',
+                html, re.IGNORECASE,
+            )
+        return m.group(1).strip() if m else None
+
+    title = _meta("og:title") or _meta("twitter:title")
+    if not title:
+        m = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
+        title = m.group(1).strip() if m else None
+    return {
+        "title": title,
+        "thumbnail": _meta("og:image") or _meta("twitter:image"),
+        "site": _meta("og:site_name"),
+    }
+
+
+@app.post("/admin/library/link-preview")
+async def admin_library_link_preview(req: LinkPreviewRequest):
+    """Lê um link (YouTube/Vimeo/página) e devolve título + miniatura.
+    Nunca lança erro fatal: em falha retorna success=False com o que conseguiu."""
+    import httpx as _httpx
+    from urllib.parse import urlparse
+
+    raw = (req.url or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Informe uma URL")
+    if not raw.startswith(("http://", "https://")):
+        raw = "https://" + raw
+    if not _is_safe_public_url(raw):
+        raise HTTPException(status_code=400, detail="URL inválida")
+
+    provider = "generic"
+    title: Optional[str] = None
+    thumbnail: Optional[str] = None
+    author: Optional[str] = None
+
+    try:
+        m_yt = _YT_ID_RE.search(raw)
+        m_vm = _VIMEO_ID_RE.search(raw)
+        if m_yt:
+            provider = "youtube"
+            vid = m_yt.group(1)
+            thumbnail = f"https://img.youtube.com/vi/{vid}/hqdefault.jpg"
+            oembed = f"https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={vid}&format=json"
+            async with _httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+                r = await client.get(oembed, headers={"User-Agent": "Mozilla/5.0 DevolvaSe/1.0"})
+                if r.status_code == 200:
+                    j = r.json()
+                    title = (j.get("title") or "").strip() or None
+                    author = (j.get("author_name") or "").strip() or None
+                    thumbnail = j.get("thumbnail_url") or thumbnail
+        elif m_vm:
+            provider = "vimeo"
+            oembed = f"https://vimeo.com/api/oembed.json?url={m_vm.group(0)}"
+            async with _httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+                r = await client.get(oembed, headers={"User-Agent": "Mozilla/5.0 DevolvaSe/1.0"})
+                if r.status_code == 200:
+                    j = r.json()
+                    title = (j.get("title") or "").strip() or None
+                    author = (j.get("author_name") or "").strip() or None
+                    thumbnail = j.get("thumbnail_url") or None
+        else:
+            async with _httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+                r = await client.get(
+                    raw,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (compatible; DevolvaSe/1.0)",
+                        "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
+                    },
+                )
+                host = (urlparse(str(r.url)).hostname or "").replace("www.", "")
+                provider = host or "generic"
+                if r.status_code < 400:
+                    meta = _extract_html_meta(r.text[:600_000])
+                    title = (meta.get("title") or "").strip() or None
+                    thumbnail = meta.get("thumbnail") or None
+                    if meta.get("site"):
+                        provider = str(meta["site"]).strip() or provider
+    except Exception as e:
+        print(f"[library] preview link falhou ({type(e).__name__}): {str(e)[:160]}")
+        return {
+            "success": False,
+            "url": raw,
+            "title": None,
+            "thumbnail": None,
+            "provider": provider,
+            "detail": "Não foi possível ler o link",
+        }
+
+    return {
+        "success": bool(title or thumbnail),
+        "url": raw,
+        "title": title,
+        "thumbnail": thumbnail,
+        "author": author,
+        "provider": provider,
+    }
 
 
 @app.post("/admin/library/upload-material")
@@ -3382,6 +3533,7 @@ class LibraryCreateLessonRequest(BaseModel):
     module_id: str
     title: str
     description: Optional[str] = None
+    suggested_songs: Optional[str] = None
 
 
 # =====================================================================
@@ -4151,6 +4303,7 @@ async def admin_library_create_lesson(req: LibraryCreateLessonRequest):
                     'module_id': module_id,
                     'title': req.title.strip(),
                     'description': req.description or "",
+                    'suggested_songs': req.suggested_songs or "",
                     'order': next_order,
                 }]).select('*').execute()
             try:

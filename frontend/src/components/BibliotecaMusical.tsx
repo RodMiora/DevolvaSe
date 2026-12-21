@@ -545,18 +545,27 @@ export default function BibliotecaMusical({ teacherId }: { teacherId?: string | 
       if (res && res.ok) {
         const data = await res.json().catch(() => ({ count: 0, songs: [] }));
         setSongs((data?.songs || []) as Song[]);
-        if (selectedSong) {
-          const still = (data?.songs || []).find((s: Song) => s.id === selectedSong.id);
-          if (still) setSelectedSong(still as Song);
-          else setSelectedSong(null);
-        }
       }
     } catch (e) { apiAlert("Erro ao listar músicas", e); }
     finally { setLoading(false); }
-  }, [fSearch, fInstrumentId, fPredominantId, fLevel, fStyle, fTimeSignature, fObjectiveId, fTechniqueId, fMaxChords, fOnlyFavorites, teacherId, selectedSong]);
+    // ⚠️ NÃO incluir `selectedSong` aqui: a sincronização da música selecionada
+    // é feita por um efeito separado abaixo. Colocar `selectedSong` aqui recriava
+    // este callback a cada seleção, disparando um loop infinito de refetch que
+    // empurrava a página para baixo e nunca voltava.
+  }, [fSearch, fInstrumentId, fPredominantId, fLevel, fStyle, fTimeSignature, fObjectiveId, fTechniqueId, fMaxChords, fOnlyFavorites, teacherId]);
 
   useEffect(() => { void loadCatalogs(); }, [loadCatalogs]);
   useEffect(() => { void loadSongs(); }, [loadSongs]);
+
+  // Mantém a música selecionada em sincronia após recarregar a lista,
+  // sem provocar novo refetch (o setter é funcional e preserva a referência
+  // quando nada mudou, evitando re-render desnecessário).
+  useEffect(() => {
+    setSelectedSong((prev) => {
+      if (!prev) return prev;
+      return songs.find((s) => s.id === prev.id) ?? null;
+    });
+  }, [songs]);
 
   // =================== PERSISTÊNCIA DE RASCUNHO (Biblioteca Musical) ===================
   // Salva rascunho automaticamente no localStorage sempre que qualquer campo
@@ -772,14 +781,20 @@ export default function BibliotecaMusical({ teacherId }: { teacherId?: string | 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [teacherId]);
 
-  // Auto-scroll da coluna direita (padrão BibliotecaAulas)
+  // Auto-scroll da coluna de detalhes — apenas no layout empilhado (mobile/tablet).
+  // Em telas grandes o detalhe já aparece ao lado da lista; rolar aqui só empurrava
+  // a página para baixo sem necessidade. Depende do ID (não do objeto) para não
+  // disparar a cada recarga de dados.
   useEffect(() => {
-    if (selectedSong && editorColRef.current) {
-      setTimeout(() => {
-        try { editorColRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch {}
-      }, 50);
-    }
-  }, [selectedSong]);
+    if (!selectedSong || !editorColRef.current) return;
+    if (typeof window === "undefined") return;
+    if (window.matchMedia("(min-width: 1024px)").matches) return;
+    const t = setTimeout(() => {
+      try { editorColRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch {}
+    }, 50);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedSong?.id]);
 
   // ============ AÇÕES ============
   const resetForm = () => {
@@ -1093,7 +1108,7 @@ export default function BibliotecaMusical({ teacherId }: { teacherId?: string | 
                 {songs.map((song) => (
                   <div
                     key={song.id}
-                    onClick={() => setSelectedSong(song)}
+                    onClick={() => setSelectedSong((prev) => (prev?.id === song.id ? null : song))}
                     className={cn(
                       "relative group rounded-xl md:rounded-2xl border cursor-pointer transition-all overflow-hidden",
                       "bg-[#0d0d0d] hover:bg-zinc-900/80",
@@ -1234,15 +1249,16 @@ export default function BibliotecaMusical({ teacherId }: { teacherId?: string | 
             </div>
           ) : (
             <div className="space-y-6">
-              {/* Header do detalhe + voltar (mobile) */}
+              {/* Header do detalhe + botão Fechar/Voltar */}
               <div className="flex items-start justify-between gap-3 pb-4 border-b border-white/5">
                 <div className="flex items-start gap-3">
                   <button
                     onClick={() => setSelectedSong(null)}
-                    className="lg:hidden p-2 rounded-lg border border-white/5 bg-zinc-900 text-zinc-400 hover:text-white hover:bg-zinc-800 transition shrink-0"
-                    title="Voltar para lista"
+                    className="inline-flex items-center gap-1.5 p-2 lg:px-3 lg:py-2 rounded-lg border border-white/5 bg-zinc-900 text-zinc-400 hover:text-white hover:bg-zinc-800 transition shrink-0"
+                    title="Fechar e voltar para a lista"
                   >
                     <ChevronLeft className="w-5 h-5" />
+                    <span className="hidden lg:inline text-[12px] font-bold">Fechar</span>
                   </button>
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-11 h-11 md:w-12 md:h-12 rounded-2xl bg-gradient-to-br from-[#f97316]/25 via-[#a855f7]/20 to-[#22c55e]/20 border border-white/5 flex items-center justify-center shrink-0">
