@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ChevronRight,
   ChevronDown,
@@ -2568,6 +2569,8 @@ function DifficultyBadge({ d, long = false }: { d?: string; long?: boolean }) {
 
 function SimpleModal({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   useEffect(() => {
     const h = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) onClose(); };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -2575,7 +2578,10 @@ function SimpleModal({ title, children, onClose }: { title: string; children: Re
     window.addEventListener("keydown", esc);
     return () => { window.removeEventListener("mousedown", h); window.removeEventListener("keydown", esc); };
   }, [onClose]);
-  return (
+  if (!mounted) return null;
+  // Portal no body: o header da Trilha tem backdrop-blur, que criaria um
+  // stacking context e faria o modal aparecer ATRÁS da lista de módulos.
+  return createPortal(
     <div className="fixed inset-0 z-[150] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 md:p-6">
       <div
         ref={ref}
@@ -2592,7 +2598,8 @@ function SimpleModal({ title, children, onClose }: { title: string; children: Re
         </div>
         <div className="space-y-3">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
