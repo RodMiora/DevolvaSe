@@ -23,7 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { apiFetch, apiAlert, API_BASE_URL } from "@/lib/api";
+import { apiFetch, apiAlert, API_BASE_URL, extractDetailText } from "@/lib/api";
 import {
   DndContext,
   closestCenter,
@@ -59,6 +59,8 @@ type InstrumentRow = {
   is_fixed?: boolean;
 };
 
+type DifficultyValue = "iniciante" | "basico" | "intermediario" | "intermediario_avancado" | "avancado";
+
 type ModuleRow = {
   id: string;
   instrument_id: string;
@@ -67,7 +69,7 @@ type ModuleRow = {
   long_description?: string | null;
   objectives?: string | null;
   estimated_hours?: number | null;
-  difficulty?: "beginner" | "intermediate" | "advanced" | string | null;
+  difficulty?: DifficultyValue | string | null;
   order?: number;
   lessons?: LessonRow[];
 };
@@ -86,7 +88,7 @@ type LessonRow = {
   description?: string | null;
   long_description?: string | null;
   objectives?: string | null;
-  difficulty?: "beginner" | "intermediate" | "advanced" | string;
+  difficulty?: DifficultyValue | string;
   sheet_pdf_url?: string | null;
   sheet_pdf_name?: string | null;
   suggested_songs?: string | null;
@@ -94,6 +96,79 @@ type LessonRow = {
   video_url?: string | null;
   order?: number;
 };
+
+/**
+ * Níveis de dificuldade da Biblioteca — módulos e aulas usam a mesma escala,
+ * igual à do perfil musical do aluno / biblioteca musical.
+ * `v` é o que vai pro banco; `label`/`short` são os rótulos da tela.
+ */
+const DIFFICULTY_LEVELS: {
+  v: DifficultyValue;
+  label: string;
+  short: string;
+  btn: string;
+  badge: string;
+}[] = [
+  {
+    v: "iniciante",
+    label: "Iniciante",
+    short: "Inic.",
+    btn: "text-[#22c55e] bg-[#22c55e]/10 border-[#22c55e]/30 hover:bg-[#22c55e]/20",
+    badge: "text-[#22c55e] bg-[#22c55e]/10 border-[#22c55e]/20",
+  },
+  {
+    v: "basico",
+    label: "Básico",
+    short: "Bás.",
+    btn: "text-[#84cc16] bg-[#84cc16]/10 border-[#84cc16]/30 hover:bg-[#84cc16]/20",
+    badge: "text-[#84cc16] bg-[#84cc16]/10 border-[#84cc16]/20",
+  },
+  {
+    v: "intermediario",
+    label: "Intermediário",
+    short: "Int.",
+    btn: "text-[#eab308] bg-[#eab308]/10 border-[#eab308]/30 hover:bg-[#eab308]/20",
+    badge: "text-[#eab308] bg-[#eab308]/10 border-[#eab308]/20",
+  },
+  {
+    v: "intermediario_avancado",
+    label: "Intermediário/Avançado",
+    short: "Int./Av.",
+    btn: "text-[#f97316] bg-[#f97316]/10 border-[#f97316]/30 hover:bg-[#f97316]/20",
+    badge: "text-[#f97316] bg-[#f97316]/10 border-[#f97316]/20",
+  },
+  {
+    v: "avancado",
+    label: "Avançado",
+    short: "Avan.",
+    btn: "text-[#ef4444] bg-[#ef4444]/10 border-[#ef4444]/30 hover:bg-[#ef4444]/20",
+    badge: "text-[#ef4444] bg-[#ef4444]/10 border-[#ef4444]/20",
+  },
+];
+
+const DIFFICULTY_VALUES: readonly string[] = DIFFICULTY_LEVELS.map((l) => l.v);
+
+/** Valores do padrão antigo (3 níveis) -> escala nova. */
+const LEGACY_DIFFICULTY: Record<string, DifficultyValue> = {
+  beginner: "iniciante",
+  basic: "basico",
+  intermediate: "intermediario",
+  intermediate_advanced: "intermediario_avancado",
+  advanced: "avancado",
+};
+
+/** Devolve o valor canônico do nível (aceita os valores antigos) ou null. */
+function normalizeDifficulty(v: unknown): DifficultyValue | null {
+  if (typeof v !== "string") return null;
+  const key = v.trim().toLowerCase();
+  if (DIFFICULTY_VALUES.includes(key)) return key as DifficultyValue;
+  return LEGACY_DIFFICULTY[key] ?? null;
+}
+
+function difficultyMeta(d?: string | null) {
+  const key = normalizeDifficulty(d) ?? "iniciante";
+  return DIFFICULTY_LEVELS.find((l) => l.v === key) ?? DIFFICULTY_LEVELS[0];
+}
 
 const INSTRUMENTOS_FIXOS = [
   { name: "Guitarra", emoji: "🎸" },
@@ -305,6 +380,7 @@ function SortableModuleCard(props: SortableModuleCardProps) {
   void selectedType;
   void selectedLessonId;
   void selectedModuleId;
+  void instrumentId;
   const lessons = mod.lessons || [];
   const moduleDragId = `module:${mod.id}`;
   const sortable = useSortable({ id: moduleDragId });
@@ -396,7 +472,6 @@ function SortableModuleCard(props: SortableModuleCardProps) {
           </button>
           <AddLessonButton
             moduleId={mod.id}
-            instrumentId={instrumentId}
             onCreated={() => loadTree()}
           />
         </div>
@@ -1458,7 +1533,7 @@ function AddModuleButton({ instrumentId, onCreated }: { instrumentId: string | n
 // ==============================
 // ADD MODAL: AULA
 // ==============================
-function AddLessonButton({ moduleId, instrumentId, onCreated }: { moduleId: string | null; instrumentId: string | null; onCreated: () => void }) {
+function AddLessonButton({ moduleId, onCreated }: { moduleId: string | null; onCreated: () => void }) {
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [suggestedSongs, setSuggestedSongs] = useState("");
@@ -1468,7 +1543,6 @@ function AddLessonButton({ moduleId, instrumentId, onCreated }: { moduleId: stri
     if (!moduleId || !title.trim()) return;
     setSaving(true);
     try {
-      // Cria a aula com os campos da Biblioteca (inclui músicas sugeridas).
       const res = await apiFetch(
         "/admin/library/create-lesson",
         {
@@ -1487,32 +1561,12 @@ function AddLessonButton({ moduleId, instrumentId, onCreated }: { moduleId: stri
         setSuggestedSongs("");
         setOpen(false);
         onCreated();
-      } else {
-        // Fallback: endpoint genérico de criação (sem os campos da Biblioteca)
-        try {
-          const res2 = await apiFetch(
-            "/lessons/create",
-            {
-              method: "POST",
-              body: {
-                module_id: moduleId,
-                title: title.trim(),
-                description: "",
-                instrument_id: instrumentId,
-              },
-            },
-            { throwOnError: false, prefix: "Erro ao criar aula" }
-          );
-          if (res2 && res2.ok) {
-            setTitle("");
-            setSuggestedSongs("");
-            setOpen(false);
-            onCreated();
-          }
-        } catch (e2) {
-          apiAlert("Erro ao criar aula", e2);
-        }
+        return;
       }
+      const detail = res ? await extractDetailText(res) : "";
+      alert(
+        `Não foi possível criar a aula${res?.status ? ` — HTTP ${res.status}` : ""}\n\n${detail || "Sem detalhes do servidor."}`
+      );
     } catch (e) {
       apiAlert("Erro ao criar aula", e);
     } finally {
@@ -1595,8 +1649,8 @@ function ModuleEditor({
   const [longDescription, setLongDescription] = useState(moduleRow?.long_description || "");
   const [objectives, setObjectives] = useState(moduleRow?.objectives || "");
   const [estimatedHours, setEstimatedHours] = useState<string>(String(moduleRow?.estimated_hours ?? ""));
-  const [difficulty, setDifficulty] = useState<"" | "beginner" | "intermediate" | "advanced">(
-    (moduleRow?.difficulty as any) || ""
+  const [difficulty, setDifficulty] = useState<"" | DifficultyValue>(
+    normalizeDifficulty(moduleRow?.difficulty) ?? ""
   );
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -1608,7 +1662,7 @@ function ModuleEditor({
     setLongDescription(moduleRow.long_description || "");
     setObjectives(moduleRow.objectives || "");
     setEstimatedHours(String(moduleRow.estimated_hours ?? ""));
-    setDifficulty((moduleRow.difficulty as any) || "");
+    setDifficulty(normalizeDifficulty(moduleRow.difficulty) ?? "");
   }, [moduleRow]);
 
   async function save() {
@@ -1738,27 +1792,18 @@ function ModuleEditor({
         </div>
         <div>
           <Label>Nível do módulo</Label>
-          <div className="grid grid-cols-3 gap-2.5 max-w-md">
-            {[
-              { v: "beginner", label: "Básico", short: "Inic." },
-              { v: "intermediate", label: "Intermediário", short: "Int." },
-              { v: "advanced", label: "Avançado", short: "Avan." },
-            ].map((o) => {
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+            {DIFFICULTY_LEVELS.map((o) => {
               const active = difficulty === o.v;
-              const baseColor =
-                o.v === "beginner"
-                  ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/30 hover:bg-emerald-500/15"
-                  : o.v === "intermediate"
-                    ? "text-yellow-400 bg-yellow-500/10 border-yellow-500/30 hover:bg-yellow-500/15"
-                    : "text-orange-400 bg-orange-500/10 border-orange-500/30 hover:bg-orange-500/15";
               const idleColor =
                 "text-zinc-400 bg-zinc-900 border-white/5 hover:bg-zinc-800 hover:text-zinc-200";
               return (
                 <button
                   type="button"
                   key={o.v}
-                  onClick={() => setDifficulty(active ? "" : (o.v as any))}
-                  className={`min-h-[44px] px-3 py-2.5 rounded-xl border text-xs md:text-sm font-bold transition active:scale-[0.98] ${active ? baseColor : idleColor}`}
+                  onClick={() => setDifficulty(active ? "" : o.v)}
+                  title={o.label}
+                  className={`min-h-[44px] px-2.5 py-2.5 rounded-xl border text-[11px] md:text-xs font-bold leading-tight transition active:scale-[0.98] ${active ? o.btn : idleColor}`}
                 >
                   {o.label}
                 </button>
@@ -1766,7 +1811,7 @@ function ModuleEditor({
             })}
           </div>
           <p className="mt-2 text-[11px] text-zinc-500">
-            Módulo e aulas têm NÍVEIS independentes: pode ter aula de revisão Básica em módulo Avançado.
+            Módulo e aulas têm NÍVEIS independentes: pode ter aula de revisão Iniciante em módulo Avançado. Clique de novo no nível para deixar sem nível.
           </p>
         </div>
         <div>
@@ -1814,10 +1859,8 @@ function LessonEditor({
   const [description, setDescription] = useState(lessonRow?.description || "");
   const [longDescription, setLongDescription] = useState(lessonRow?.long_description || "");
   const [objectives, setObjectives] = useState(lessonRow?.objectives || "");
-  const [difficulty, setDifficulty] = useState<"beginner" | "intermediate" | "advanced">(
-    (["beginner", "intermediate", "advanced"].includes(lessonRow?.difficulty || "")
-      ? (lessonRow?.difficulty as any)
-      : "beginner") || "beginner"
+  const [difficulty, setDifficulty] = useState<DifficultyValue>(
+    normalizeDifficulty(lessonRow?.difficulty) ?? "iniciante"
   );
   const [saving, setSaving] = useState(false);
   // Modo de exibição (padrão) vs edição — evita toques acidentais, principalmente no celular.
@@ -1847,11 +1890,7 @@ function LessonEditor({
     setDescription(lessonRow.description || "");
     setLongDescription(lessonRow.long_description || "");
     setObjectives(lessonRow.objectives || "");
-    setDifficulty(
-      (["beginner", "intermediate", "advanced"].includes(lessonRow.difficulty || "")
-        ? (lessonRow.difficulty as any)
-        : "beginner") || "beginner"
-    );
+    setDifficulty(normalizeDifficulty(lessonRow.difficulty) ?? "iniciante");
     setSuggestedSongs(lessonRow.suggested_songs || "");
     const rowLinks = Array.isArray(lessonRow.support_links) ? lessonRow.support_links : [];
     setLinks(rowLinks.filter((l) => !deletedLinksRef.current.includes(l.url)));
@@ -2019,6 +2058,13 @@ function LessonEditor({
         { throwOnError: false, prefix: "Erro ao remover link" }
       );
       if (!res || !res.ok) throw new Error(`HTTP ${res?.status ?? "?"}`);
+      const note = (await res.json().catch(() => null))?.note;
+      if (note && (note.includes("new_columns_missing_only") || note.includes("legacy_only_applied"))) {
+        alert(
+          "⚠️ O link saiu da tela, mas o banco ainda não tem a coluna 'support_links'.\n\n" +
+            "Aplique a migration supabase/migrations/20261222000000_biblioteca_aulas_suggested_links.sql no Supabase para a exclusão valer de verdade (senão o link volta ao recarregar a página)."
+        );
+      }
       if (removed) deletedLinksRef.current.push(removed.url);
     } catch (e) {
       setLinks(links);
@@ -2223,41 +2269,35 @@ function LessonEditor({
 
       {/* ====== MODO EDIÇÃO ====== */}
       <div className={cn("grid grid-cols-1 gap-5", !isEditing && "hidden")}>
-        <div className="grid grid-cols-1 md:grid-cols-[1fr_200px] gap-4">
-          <div>
-            <Label>Título da aula</Label>
-            <input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              className="w-full px-3.5 py-3 rounded-xl bg-zinc-900 border border-white/5 focus:border-[#f97316]/40 outline-none text-white text-sm"
-            />
-          </div>
-          <div>
-            <Label>Dificuldade</Label>
-            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-zinc-900 border border-white/5">
-              {(["beginner", "intermediate", "advanced"] as const).map((d) => {
-                const sel = difficulty === d;
-                const label = d === "beginner" ? "Iniciante" : d === "intermediate" ? "Interm." : "Avanç.";
-                const cls =
-                  d === "beginner"
-                    ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/30"
-                    : d === "intermediate"
-                      ? "text-yellow-400 bg-yellow-500/10 border-yellow-500/30"
-                      : "text-orange-400 bg-orange-500/10 border-orange-500/30";
-                return (
-                  <button
-                    key={d}
-                    onClick={() => setDifficulty(d)}
-                    className={cn(
-                      "px-2 py-2 rounded-lg text-[11px] md:text-xs font-bold transition border",
-                      sel ? `${cls} shadow` : "bg-transparent border-transparent text-zinc-500 hover:text-white hover:bg-white/5"
-                    )}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
+        <div>
+          <Label>Título da aula</Label>
+          <input
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            className="w-full px-3.5 py-3 rounded-xl bg-zinc-900 border border-white/5 focus:border-[#f97316]/40 outline-none text-white text-sm"
+          />
+        </div>
+
+        <div>
+          <Label>Dificuldade da aula</Label>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+            {DIFFICULTY_LEVELS.map((o) => {
+              const sel = difficulty === o.v;
+              return (
+                <button
+                  key={o.v}
+                  type="button"
+                  onClick={() => setDifficulty(o.v)}
+                  title={o.label}
+                  className={cn(
+                    "min-h-[44px] px-2.5 py-2.5 rounded-xl border text-[11px] md:text-xs font-bold leading-tight transition active:scale-[0.98]",
+                    sel ? `${o.btn} shadow` : "bg-zinc-900 border-white/5 text-zinc-500 hover:text-white hover:bg-zinc-800"
+                  )}
+                >
+                  {o.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -2518,20 +2558,10 @@ function ValueBox({ children, muted = false }: { children: React.ReactNode; mute
 }
 
 function DifficultyBadge({ d, long = false }: { d?: string; long?: boolean }) {
-  const level = (d || "beginner").toLowerCase();
-  const labelShort =
-    level === "beginner" ? "Inic." : level === "intermediate" ? "Int." : "Avan.";
-  const labelLong =
-    level === "beginner" ? "Iniciante" : level === "intermediate" ? "Intermediário" : "Avançado";
-  const color =
-    level === "beginner"
-      ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/20"
-      : level === "intermediate"
-        ? "text-yellow-400 bg-yellow-500/10 border-yellow-500/20"
-        : "text-orange-400 bg-orange-500/10 border-orange-500/20";
+  const meta = difficultyMeta(d);
   return (
-    <span className={cn("inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-bold uppercase", color)}>
-      {long ? labelLong : labelShort}
+    <span className={cn("inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-bold uppercase", meta.badge)}>
+      {long ? meta.label : meta.short}
     </span>
   );
 }

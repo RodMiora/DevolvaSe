@@ -138,6 +138,39 @@ def _is_pgrst_missing_column_error(e: Exception, column_name: Optional[str] = No
     return False
 
 
+# Níveis de dificuldade da Biblioteca em módulos e aulas.
+# Mesma escala já usada no perfil musical do aluno:
+# iniciante -> básico -> intermediário -> intermediário/avançado -> avançado
+ALLOWED_DIFFICULTIES = {
+    "iniciante",
+    "basico",
+    "intermediario",
+    "intermediario_avancado",
+    "avancado",
+}
+
+# Valores do padrão antigo (3 níveis), aceitos e convertidos para a escala nova
+LEGACY_DIFFICULTIES = {
+    "beginner": "iniciante",
+    "basic": "basico",
+    "intermediate": "intermediario",
+    "intermediate_advanced": "intermediario_avancado",
+    "advanced": "avancado",
+}
+
+
+def normalize_difficulty(value: Any) -> Optional[str]:
+    """Converte o nível recebido para o valor canônico.
+    Aceita também os valores antigos (beginner/intermediate/advanced).
+    Retorna None se não for reconhecido."""
+    if value is None:
+        return None
+    key = str(value).strip().lower()
+    if key in ALLOWED_DIFFICULTIES:
+        return key
+    return LEGACY_DIFFICULTIES.get(key)
+
+
 # -----------------------------------------------------------------
 # Controle de cache schema do PostgREST para coluna `status` em student_lessons:
 #  None = nunca testamos
@@ -2822,8 +2855,8 @@ async def create_module(module: ModuleCreate):
         if module.objectives is not None: payload['objectives'] = module.objectives
         if module.estimated_hours is not None: payload['estimated_hours'] = module.estimated_hours
         if module.difficulty is not None and str(module.difficulty).strip():
-            normalized = str(module.difficulty).strip().lower()
-            if normalized in {'beginner', 'intermediate', 'advanced'}:
+            normalized = normalize_difficulty(module.difficulty)
+            if normalized:
                 payload['difficulty'] = normalized
 
         # INSERT DIRETO (sem RPC) — evita dependência de função RPC 'insert_module'
@@ -2879,8 +2912,8 @@ async def update_module(module_id: str, module: ModuleUpdate):
         update_data["estimated_hours"] = module.estimated_hours
     if module.difficulty is not None:
         if str(module.difficulty).strip():
-            normalized = str(module.difficulty).strip().lower()
-            if normalized in {'beginner', 'intermediate', 'advanced'}:
+            normalized = normalize_difficulty(module.difficulty)
+            if normalized:
                 update_data["difficulty"] = normalized
         else:
             update_data["difficulty"] = None
@@ -2909,7 +2942,7 @@ async def update_module(module_id: str, module: ModuleUpdate):
             if not fallback_data:
                 raise HTTPException(
                     status_code=400,
-                    detail="Coluna 'difficulty' ainda não existe no banco de dados. Por favor, rode a migration SQL: ALTER TABLE IF EXISTS public.modules ADD COLUMN IF NOT EXISTS difficulty text CHECK (difficulty IN ('beginner', 'intermediate', 'advanced'));"
+                    detail="Coluna 'difficulty' ainda não existe no banco de dados. Rode a migration supabase/migrations/20261223000000_biblioteca_niveis_dificuldade.sql (níveis: iniciante, basico, intermediario, intermediario_avancado, avancado)."
                 )
             try:
                 result = execute_supabase_with_retry(
@@ -2935,7 +2968,7 @@ async def update_module(module_id: str, module: ModuleUpdate):
                     if not fallback_data:
                         raise HTTPException(
                             status_code=400,
-                            detail="Coluna 'difficulty' ainda não existe no banco de dados. Por favor, rode a migration SQL: ALTER TABLE IF EXISTS public.modules ADD COLUMN IF NOT EXISTS difficulty text CHECK (difficulty IN ('beginner', 'intermediate', 'advanced'));"
+                            detail="Coluna 'difficulty' ainda não existe no banco de dados. Rode a migration supabase/migrations/20261223000000_biblioteca_niveis_dificuldade.sql (níveis: iniciante, basico, intermediario, intermediario_avancado, avancado)."
                         )
                     result = supabase_admin.table('modules').update(fallback_data).eq('id', module_id).execute()
                 else:
@@ -3195,11 +3228,7 @@ async def admin_library_update_lesson(lesson_id: str, data: LessonLibraryUpdate)
         if data.objectives is not None:
             update_data["objectives"] = data.objectives
         if data.difficulty is not None:
-            d = str(data.difficulty).lower()
-            if d in ("beginner", "intermediate", "advanced"):
-                update_data["difficulty"] = d
-            else:
-                update_data["difficulty"] = "beginner"
+            update_data["difficulty"] = normalize_difficulty(data.difficulty) or "iniciante"
         if data.sheet_pdf_url is not None:
             update_data["sheet_pdf_url"] = data.sheet_pdf_url
         if data.sheet_pdf_name is not None:
@@ -3223,7 +3252,7 @@ async def admin_library_update_lesson(lesson_id: str, data: LessonLibraryUpdate)
         except Exception as _e:
             # Fallback se migration não aplicada — tenta apenas campos legado
             msg = str(_e)
-            if ("does not exist" in msg) or ("42703" in msg) or _is_table_or_relation_missing_error(_e, "lessons"):
+            if _is_pgrst_missing_column_error(_e) or ("does not exist" in msg) or ("42703" in msg) or _is_table_or_relation_missing_error(_e, "lessons"):
                 legacy_upd: dict[str, Any] = {k: v for k, v in update_data.items() if k in ("title", "description")}
                 if not legacy_upd:
                     return {"success": True, "lesson": res.data[0], "note": "new_columns_missing_only"}
@@ -4309,9 +4338,8 @@ async def admin_library_create_lesson(req: LibraryCreateLessonRequest):
             try:
                 res_ins = execute_supabase_with_retry(_ins, operation_label=f"lib-createlesson:insert({module_id[:8]}..)")
             except Exception as _e:
-                # Fallback colunas novas podem não existir
-                msg = str(_e)
-                if "does not exist" in msg or "42703" in msg:
+                # Fallback: coluna nova ainda não existe no banco (PGRST204/schema cache)
+                if _is_pgrst_missing_column_error(_e) or ("does not exist" in str(_e)) or ("42703" in str(_e)):
                     def _ins2(c: Client):
                         return c.table('lessons').insert([{
                             'module_id': module_id,
