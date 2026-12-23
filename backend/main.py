@@ -3416,10 +3416,15 @@ async def admin_library_upload_material(
     material_type: str = Form(...),
     file: UploadFile = File(...),
 ):
-    """Upload de material (PDF cifra/tablatura ou MP3 backing track) com ORGANIZAÇÃO POR PASTAS:
+    """Upload de material (PDF cifra/tablatura ou áudio de acompanhamento) com ORGANIZAÇÃO POR PASTAS:
     R2 path = library_materials/{instrument_id}/{module_id}/{lesson_id}/{type}_{uuid}_{ext}
     Retorna public_url + filename salvo.
+
     material_type = 'sheet_pdf' | 'backing_track'
+
+    Áudio (backing_track): aceita os principais formatos (mp3/m4a/aac/wav/ogg/opus/flac/...)
+    e é COMPRIMIDO no servidor com FFmpeg para MP3 mono 22 kHz 48 kbps — o menor tamanho
+    possível, já que aqui qualidade de áudio não importa.
     """
     try:
         mtype = (material_type or "").strip().lower()
@@ -3427,33 +3432,35 @@ async def admin_library_upload_material(
             raise HTTPException(status_code=400, detail="material_type deve ser 'sheet_pdf' ou 'backing_track'")
 
         # Valida tamanho máximo
-        MAX_SIZE_PDF = 30 * 1024 * 1024   # 30 MB para PDF/tabs
-        MAX_SIZE_AUDIO = 20 * 1024 * 1024 # 20 MB para backing track MP3
+        MAX_SIZE_PDF = 30 * 1024 * 1024        # 30 MB para PDF/tabs
+        MAX_SIZE_AUDIO_IN = 150 * 1024 * 1024  # 150 MB de ENTRADA (WAV gigante); o que fica no R2 é comprimido
         # Lê em memória temporariamente
         content = await file.read()
         size = len(content)
+
+        name_lower = (file.filename or "").lower()
+        ctype = (file.content_type or "").lower()
+
         if mtype == "sheet_pdf":
             if size > MAX_SIZE_PDF:
                 raise HTTPException(status_code=400, detail=f"PDF muito grande (max {int(MAX_SIZE_PDF/1024/1024)} MB)")
             # Extensão permitida
-            if file.content_type not in ("application/pdf",) and not (file.filename or "").lower().endswith(".pdf"):
+            if file.content_type not in ("application/pdf",) and not name_lower.endswith(".pdf"):
                 raise HTTPException(status_code=400, detail="material_type=sheet_pdf requer arquivo PDF (.pdf)")
             ext = "pdf"
-        else:  # backing_track
-            if size > MAX_SIZE_AUDIO:
-                raise HTTPException(status_code=400, detail=f"Áudio muito grande (max {int(MAX_SIZE_AUDIO/1024/1024)} MB)")
-            # Tenta pegar extensão do nome
-            name_lower = (file.filename or "").lower()
-            if name_lower.endswith(".mp3"): ext = "mp3"
-            elif name_lower.endswith(".m4a"): ext = "m4a"
-            elif name_lower.endswith(".wav"): ext = "wav"
-            elif name_lower.endswith(".ogg"): ext = "ogg"
-            else:
-                ctype = (file.content_type or "").lower()
-                if "audio/mp3" in ctype or "audio/mpeg" in ctype: ext = "mp3"
-                elif "audio/mp4" in ctype or "audio/x-m4a" in ctype: ext = "m4a"
-                elif "wav" in ctype: ext = "wav"
-                else: ext = "mp3"
+        else:  # backing_track — aceita os principais formatos de áudio
+            if size > MAX_SIZE_AUDIO_IN:
+                raise HTTPException(status_code=400, detail=f"Áudio muito grande (max {int(MAX_SIZE_AUDIO_IN/1024/1024)} MB)")
+            AUDIO_EXTS = ("mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", "flac", "weba", "webm", "mp4", "wma", "aiff", "aif")
+            ext = next((e for e in AUDIO_EXTS if name_lower.endswith("." + e)), None)
+            if ext is None:
+                if ("audio/" in ctype) or ("video/mp4" in ctype) or ("application/ogg" in ctype):
+                    ext = "bin"
+                else:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Formato de áudio não reconhecido. Use MP3, M4A, AAC, WAV, OGG, OPUS ou FLAC.",
+                    )
 
         # Limpa IDs para evitar path traversal (UUIDs, mas garante anyway)
         def safe_id(s: str) -> str:
@@ -3466,21 +3473,56 @@ async def admin_library_upload_material(
         short_uuid = uuid.uuid4().hex[:12]
         original_name = (file.filename or f"material.{ext}")
 
-        # Monta path com a estrutura pedida: instrument_id / modulo_id / aula_id
-        r2_key = f"library_materials/{si}/{sm}/{sl}/{mtype}_{short_uuid}.{ext}"
-
         # Salva temporário e usa boto3 (igual ao upload-exercise existente)
-        temp_path = None
+        temp_in = None
+        temp_out = None
         try:
-            temp_path = f"tmp_libmat_{uuid.uuid4().hex}.{ext}"
-            with open(temp_path, "wb") as fp:
+            temp_in = f"tmp_libmat_{uuid.uuid4().hex}.{ext}"
+            with open(temp_in, "wb") as fp:
                 fp.write(content)
-            s3_client.upload_file(temp_path, settings.R2_BUCKET_NAME, r2_key)
+
+            if mtype == "sheet_pdf":
+                upload_src = temp_in
+                upload_ext = "pdf"
+            else:
+                # ===== COMPRESSÃO: MP3 mono, 22 kHz, 48 kbps (menor tamanho possível) =====
+                try:
+                    ffmpeg_path = get_ffmpeg_path()
+                    temp_out = f"tmp_libmat_{uuid.uuid4().hex}.mp3"
+                    cmd = [
+                        ffmpeg_path, '-y', '-i', temp_in,
+                        '-vn',                       # descarta vídeo, se houver
+                        '-ac', '1',                  # mono
+                        '-ar', '22050',              # 22 kHz
+                        '-b:a', '48k',               # 48 kbps
+                        '-codec:a', 'libmp3lame',
+                        temp_out,
+                    ]
+                    proc = subprocess.run(cmd, capture_output=True, text=True)
+                    if proc.returncode == 0 and os.path.exists(temp_out) and os.path.getsize(temp_out) > 0:
+                        upload_src = temp_out
+                        upload_ext = "mp3"
+                        print(f"[library] Áudio comprimido: {size} -> {os.path.getsize(temp_out)} bytes (mono 48kbps)")
+                    else:
+                        raise RuntimeError((proc.stderr or "ffmpeg sem saída")[:200])
+                except Exception as _ae:
+                    # Se o FFmpeg falhar, sobe o original (não trava o professor)
+                    print(f"[library] WARN compressão de áudio falhou, enviando original: {type(_ae).__name__}: {str(_ae)[:200]}")
+                    upload_src = temp_in
+                    upload_ext = ext
+
+                if upload_ext == "mp3":
+                    original_name = os.path.splitext(original_name)[0] + ".mp3"
+
+            # Monta path com a estrutura pedida: instrument_id / modulo_id / aula_id
+            r2_key = f"library_materials/{si}/{sm}/{sl}/{mtype}_{short_uuid}.{upload_ext}"
+            s3_client.upload_file(upload_src, settings.R2_BUCKET_NAME, r2_key)
             public_url = f"{settings.R2_PUBLIC_URL.rstrip('/')}/{r2_key}"
         finally:
-            if temp_path and os.path.exists(temp_path):
-                try: os.remove(temp_path)
-                except Exception: pass
+            for _t in (temp_in, temp_out):
+                if _t and os.path.exists(_t):
+                    try: os.remove(_t)
+                    except Exception: pass
 
         # Auto-associa à lesson no banco (opcional, se existir a lesson)
         auto_assign_ok = False
@@ -3523,17 +3565,38 @@ async def admin_library_upload_material(
 
 
 @app.delete("/admin/library/material")
-async def admin_library_delete_material(r2_key: str, lesson_id: Optional[str] = None, material_type: Optional[str] = None):
-    """Remove 1 arquivo de material do R2 + opcionalmente desvincula da lesson."""
+async def admin_library_delete_material(
+    r2_key: Optional[str] = None,
+    url: Optional[str] = None,
+    lesson_id: Optional[str] = None,
+    material_type: Optional[str] = None,
+):
+    """Remove 1 arquivo de material do R2 + opcionalmente desvincula da lesson.
+
+    Aceita `r2_key` OU `url` (a chave é derivada da URL pública do R2),
+    então o front pode mandar direto a URL que ele já tem guardada.
+    """
     try:
-        if not r2_key or ".." in r2_key or r2_key.startswith("/"):
-            raise HTTPException(status_code=400, detail="r2_key inválida")
+        key = (r2_key or "").strip()
+        if not key and url:
+            u = url.strip()
+            base = (settings.R2_PUBLIC_URL or "").rstrip('/')
+            if base and u.startswith(base + '/'):
+                key = u[len(base) + 1:]
+            elif settings.R2_ENDPOINT_URL and settings.R2_ENDPOINT_URL in u:
+                key = u.split(settings.R2_BUCKET_NAME + '/', 1)[-1]
+            else:
+                from urllib.parse import urlparse as _urlparse
+                key = _urlparse(u).path.lstrip('/')
+        key = key.split('?')[0].split('#')[0]
+        if not key or ".." in key or key.startswith("/"):
+            raise HTTPException(status_code=400, detail="r2_key/url inválida")
         # Apaga do R2
         try:
-            s3_client.delete_object(Bucket=settings.R2_BUCKET_NAME, Key=r2_key)
-            print(f"[library] Arquivo deletado do R2: {r2_key}")
+            s3_client.delete_object(Bucket=settings.R2_BUCKET_NAME, Key=key)
+            print(f"[library] Arquivo deletado do R2: {key}")
         except Exception as _s3e:
-            print(f"[library] WARN delete R2 {r2_key[:60]}: {type(_s3e).__name__}: {str(_s3e)[:120]}")
+            print(f"[library] WARN delete R2 {key[:60]}: {type(_s3e).__name__}: {str(_s3e)[:120]}")
 
         # Opcionalmente, limpa a referência no banco
         if lesson_id and material_type in ("sheet_pdf", "backing_track"):

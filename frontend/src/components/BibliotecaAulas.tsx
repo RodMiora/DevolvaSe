@@ -22,9 +22,13 @@ import {
   CircleDot,
   MoreVertical,
   X,
+  Play,
+  Pause,
+  Music4,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { apiFetch, apiAlert, API_BASE_URL, extractDetailText } from "@/lib/api";
+import { useMediaPlayer } from "./MediaPlayer";
 import {
   DndContext,
   closestCenter,
@@ -92,6 +96,8 @@ type LessonRow = {
   difficulty?: DifficultyValue | string;
   sheet_pdf_url?: string | null;
   sheet_pdf_name?: string | null;
+  backing_track_url?: string | null;
+  backing_track_name?: string | null;
   suggested_songs?: string | null;
   support_links?: SupportLink[] | null;
   video_url?: string | null;
@@ -1877,6 +1883,16 @@ function LessonEditor({
   const [sheetUploading, setSheetUploading] = useState(false);
   const [sheetDrag, setSheetDrag] = useState(false);
   const sheetInputRef = useRef<HTMLInputElement>(null);
+
+  // Áudio de acompanhamento (comprimido no servidor: MP3 mono 48 kbps)
+  const [audioUrl, setAudioUrl] = useState(lessonRow?.backing_track_url || null);
+  const [audioName, setAudioName] = useState(lessonRow?.backing_track_name || null);
+  const [audioUploading, setAudioUploading] = useState(false);
+  const [audioDrag, setAudioDrag] = useState(false);
+  const audioInputRef = useRef<HTMLInputElement>(null);
+
+  // Player global (mini player de áudio / vídeo / visualizador de PDF)
+  const player = useMediaPlayer();
   // Links já apagados no banco nesta sessão (o linkRow em memória ainda está velho).
   const deletedLinksRef = useRef<string[]>([]);
   const lastLessonIdRef = useRef<string | null>(null);
@@ -1897,6 +1913,8 @@ function LessonEditor({
     setLinks(rowLinks.filter((l) => !deletedLinksRef.current.includes(l.url)));
     setSheetUrl(lessonRow.sheet_pdf_url || null);
     setSheetName(lessonRow.sheet_pdf_name || null);
+    setAudioUrl(lessonRow.backing_track_url || null);
+    setAudioName(lessonRow.backing_track_name || null);
     setLinkInput("");
   }, [lessonRow]);
 
@@ -1927,6 +1945,8 @@ function LessonEditor({
             support_links: links,
             sheet_pdf_url: sheetUrl,
             sheet_pdf_name: sheetName,
+            backing_track_url: audioUrl,
+            backing_track_name: audioName,
           },
         },
         { throwOnError: false, prefix: "Erro ao salvar aula" }
@@ -2073,12 +2093,103 @@ function LessonEditor({
     }
   }
 
+  /** Apaga o arquivo do R2 + limpa a referência no banco (exclusão definitiva). */
+  async function deleteMaterial(url: string, materialType: "sheet_pdf" | "backing_track"): Promise<boolean> {
+    try {
+      const qs = new URLSearchParams({ url, material_type: materialType });
+      if (lessonRow?.id) qs.set("lesson_id", lessonRow.id);
+      const res = await apiFetch(
+        `/admin/library/material?${qs.toString()}`,
+        { method: "DELETE" },
+        { throwOnError: false, prefix: "Erro ao apagar arquivo" }
+      );
+      if (!res || !res.ok) throw new Error(`HTTP ${res?.status ?? "?"}`);
+      return true;
+    } catch (e) {
+      apiAlert("Erro ao apagar arquivo do banco", e);
+      return false;
+    }
+  }
+
   async function removeSheet() {
     if (!lessonRow || !sheetUrl) return;
-    if (!confirm("Remover o PDF de cifras dessa aula?")) return;
+    if (!confirm("Apagar a cifra/tablatura? O arquivo sai do banco e do armazenamento.")) return;
+    const prevUrl = sheetUrl;
+    const prevName = sheetName;
     setSheetUrl(null);
     setSheetName(null);
-    alert("Referência removida. Clique em 'Salvar aula' para confirmar no banco.");
+    const ok = await deleteMaterial(prevUrl, "sheet_pdf");
+    if (!ok) {
+      setSheetUrl(prevUrl);
+      setSheetName(prevName);
+    }
+  }
+
+  async function removeAudio() {
+    if (!lessonRow || !audioUrl) return;
+    if (!confirm("Apagar o áudio de acompanhamento? O arquivo sai do banco e do armazenamento.")) return;
+    const prevUrl = audioUrl;
+    const prevName = audioName;
+    if (player.currentAudio?.url === prevUrl) player.stopAudio();
+    setAudioUrl(null);
+    setAudioName(null);
+    const ok = await deleteMaterial(prevUrl, "backing_track");
+    if (!ok) {
+      setAudioUrl(prevUrl);
+      setAudioName(prevName);
+    }
+  }
+
+  /** Envia o áudio (qualquer formato comum); o servidor comprime p/ MP3 mono 48 kbps. */
+  async function handleAudioFiles(files: FileList | File[] | null) {
+    if (!files) return;
+    const file = (files as File[])[0] || (files as FileList)[0] || null;
+    if (!file) return;
+    if (!instrumentId || !moduleId || !lessonRow) {
+      alert("Erro: identidade da aula não carregada. Recarregue a página.");
+      return;
+    }
+    const lower = file.name.toLowerCase();
+    const okExt = [".mp3", ".m4a", ".aac", ".wav", ".ogg", ".oga", ".opus", ".flac", ".weba", ".webm", ".wma", ".aiff", ".aif"]
+      .some((e) => lower.endsWith(e));
+    if (!okExt && !(file.type || "").startsWith("audio/")) {
+      alert("Formato inválido. Use MP3, M4A, AAC, WAV, OGG, OPUS ou FLAC.");
+      return;
+    }
+    if (file.size > 150 * 1024 * 1024) {
+      alert("Áudio muito grande. Tamanho máximo: 150 MB (o arquivo fica pequeno depois de comprimido).");
+      return;
+    }
+
+    setAudioUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append("instrument_id", instrumentId);
+      fd.append("module_id", moduleId);
+      fd.append("lesson_id", lessonRow.id);
+      fd.append("material_type", "backing_track");
+      fd.append("file", file);
+      const res = await apiFetch(
+        "/admin/library/upload-material",
+        { method: "POST", body: fd } as any,
+        { jsonBody: false, bearer: true, throwOnError: false, prefix: "Erro ao enviar áudio" }
+      );
+      if (!res || !res.ok) {
+        const msg = res ? await extractDetailText(res) : "";
+        alert(`Não foi possível enviar o áudio.${msg ? `\n\n${msg}` : ""}`);
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (data?.public_url) {
+        setAudioUrl(data.public_url);
+        setAudioName(data.original_filename || file.name);
+        alert("✅ Áudio adicionado e comprimido (MP3 mono 48 kbps). Já está salvo nesta aula.");
+      }
+    } catch (e) {
+      apiAlert("Erro ao enviar áudio", e);
+    } finally {
+      setAudioUploading(false);
+    }
   }
 
   return (
@@ -2195,6 +2306,7 @@ function LessonEditor({
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="text-sm font-bold text-white truncate">{sheetName || "Cifra.pdf"}</div>
+                      <div className="text-[11px] text-zinc-500">Abre em tela cheia, sem sair do app</div>
                     </div>
                     <a
                       href={sheetUrl || undefined}
@@ -2205,15 +2317,62 @@ function LessonEditor({
                       <Download className="w-3 h-3" /> Baixar
                     </a>
                   </div>
-                  <iframe
-                    src={(sheetUrl || "") + "#toolbar=1"}
-                    className="w-full h-[360px] md:h-[260px] rounded-xl bg-white/5 border border-white/10"
-                    title="Pré-visualização PDF"
-                  />
+                  <button
+                    onClick={() => player.openPdf({ url: sheetUrl, name: sheetName })}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-gradient-to-r from-blue-500 to-blue-600 text-white text-sm font-bold shadow-lg shadow-blue-500/10 active:scale-[0.98] transition min-h-[44px]"
+                  >
+                    <FileText className="w-4 h-4" /> Ver PDF
+                  </button>
                 </div>
               ) : (
                 <div className="rounded-2xl border border-dashed border-white/10 bg-zinc-900/30 px-4 py-6 text-center text-[12px] text-zinc-500">
                   Nenhuma cifra anexada
+                </div>
+              )}
+            </div>
+
+            {/* Áudio de acompanhamento */}
+            <div>
+              <Label>
+                <span className="inline-flex items-center gap-1.5">
+                  <Music4 className="w-3.5 h-3.5 text-[#22c55e]" /> Áudio de acompanhamento
+                </span>
+              </Label>
+              {audioUrl ? (
+                <div className="rounded-2xl border border-[#22c55e]/20 bg-[#22c55e]/[0.05] p-4 space-y-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-11 h-11 rounded-xl bg-[#22c55e]/10 border border-[#22c55e]/20 flex items-center justify-center shrink-0">
+                      <Music4 className="w-5 h-5 text-[#22c55e]" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-bold text-white truncate">{audioName || "Audio.mp3"}</div>
+                      <div className="text-[11px] text-zinc-500">
+                        Toca no mini player e continua enquanto você navega
+                      </div>
+                    </div>
+                    <a
+                      href={audioUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#22c55e]/10 border border-[#22c55e]/20 text-[11px] font-bold text-[#22c55e] hover:bg-[#22c55e]/20 transition shrink-0"
+                    >
+                      <Download className="w-3 h-3" /> Baixar
+                    </a>
+                  </div>
+                  <button
+                    onClick={() => player.playAudio({ url: audioUrl, title: audioName || title })}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-gradient-to-r from-[#22c55e] to-[#16a34a] text-white text-sm font-bold shadow-lg shadow-green-500/10 active:scale-[0.98] transition min-h-[44px]"
+                  >
+                    {player.currentAudio?.url === audioUrl ? (
+                      <><Pause className="w-4 h-4" /> Tocando agora</>
+                    ) : (
+                      <><Play className="w-4 h-4" /> Ouvir</>
+                    )}
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-dashed border-white/10 bg-zinc-900/30 px-4 py-6 text-center text-[12px] text-zinc-500">
+                  Nenhum áudio anexado
                 </div>
               )}
             </div>
@@ -2228,11 +2387,8 @@ function LessonEditor({
               {links.length > 0 ? (
                 <div className="space-y-2">
                   {links.map((l, i) => (
-                    <a
+                    <div
                       key={`${l.url}-${i}`}
-                      href={l.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
                       className="flex items-center gap-3 p-3 rounded-2xl border border-purple-500/20 bg-purple-500/[0.05] hover:bg-purple-500/[0.1] transition min-w-0"
                     >
                       <div className="w-20 h-14 rounded-xl overflow-hidden bg-zinc-900 border border-white/10 shrink-0 flex items-center justify-center">
@@ -2254,8 +2410,23 @@ function LessonEditor({
                         )}
                         <div className="text-[11px] text-zinc-500 truncate">{l.url}</div>
                       </div>
-                      <ExternalLink className="w-4 h-4 text-zinc-500 shrink-0" />
-                    </a>
+                      <button
+                        onClick={() => player.playVideo({ url: l.url, title: l.title, provider: l.provider })}
+                        aria-label="Tocar vídeo no mini player"
+                        className="w-11 h-11 inline-flex items-center justify-center rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-200 hover:bg-purple-500/25 transition shrink-0"
+                      >
+                        <Play className="w-5 h-5" />
+                      </button>
+                      <a
+                        href={l.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label="Abrir em nova aba"
+                        className="w-11 h-11 inline-flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                    </div>
                   ))}
                 </div>
               ) : (
@@ -2436,6 +2607,108 @@ function LessonEditor({
                   className="w-full h-[360px] md:h-[260px] rounded-xl bg-white/5 border border-white/10"
                   title="Pré-visualização PDF"
                 />
+              </div>
+            )}
+          </div>
+
+          {/* ===== ÁUDIO DE ACOMPANHAMENTO ===== */}
+          <div>
+            <Label>
+              <span className="inline-flex items-center gap-1.5">
+                <Music4 className="w-3.5 h-3.5 text-[#22c55e]" /> Áudio de acompanhamento
+              </span>
+            </Label>
+            {!audioUrl ? (
+              <>
+                <input
+                  ref={audioInputRef}
+                  type="file"
+                  accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.flac,.weba,.webm,.wma,.aiff,.aif"
+                  className="hidden"
+                  onChange={(e) => handleAudioFiles(e.target.files)}
+                />
+                <div
+                  onClick={() => audioInputRef.current?.click()}
+                  onDragOver={(e) => { e.preventDefault(); setAudioDrag(true); }}
+                  onDragLeave={() => setAudioDrag(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setAudioDrag(false);
+                    handleAudioFiles(e.dataTransfer.files);
+                  }}
+                  className={cn(
+                    "cursor-pointer rounded-2xl border-2 border-dashed px-4 py-8 text-center transition",
+                    audioUploading
+                      ? "border-[#22c55e]/60 bg-[#22c55e]/[0.04]"
+                      : audioDrag
+                        ? "border-[#22c55e] bg-[#22c55e]/[0.07] scale-[1.01]"
+                        : "border-white/10 bg-zinc-900/40 hover:border-white/20 hover:bg-zinc-900/70"
+                  )}
+                >
+                  {audioUploading ? (
+                    <div className="flex flex-col items-center gap-2">
+                      <RefreshCw className="w-8 h-8 text-[#22c55e] animate-spin" />
+                      <div className="text-sm font-bold text-[#22c55e]">Comprimindo áudio…</div>
+                      <div className="text-[11px] text-zinc-500">Deixe a aba aberta</div>
+                    </div>
+                  ) : (
+                    <>
+                      <UploadCloud className="w-9 h-9 mx-auto text-[#22c55e]/90 mb-1.5" />
+                      <div className="text-sm font-bold text-white">Arraste o áudio aqui</div>
+                      <div className="text-[11.5px] text-zinc-500 mt-1">
+                        ou <span className="text-[#22c55e] font-semibold">clique para selecionar</span>
+                      </div>
+                      <div className="text-[10.5px] text-zinc-600 mt-2">
+                        MP3, M4A, WAV, OGG, OPUS, FLAC · máx 150 MB · fica pequeno depois
+                      </div>
+                    </>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="rounded-2xl border border-[#22c55e]/20 bg-[#22c55e]/[0.05] p-4 space-y-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-11 h-11 rounded-xl bg-[#22c55e]/10 border border-[#22c55e]/20 flex items-center justify-center shrink-0">
+                    <Music4 className="w-5 h-5 text-[#22c55e]" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-bold text-white truncate">{audioName || "Audio.mp3"}</div>
+                    <div className="text-[11px] text-[#22c55e]/90 flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3 opacity-70" /> Lembre de clicar em "Salvar aula"
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <a
+                      href={audioUrl || undefined}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#22c55e]/10 border border-[#22c55e]/20 text-[11px] font-bold text-[#22c55e] hover:bg-[#22c55e]/20 transition"
+                    >
+                      <Download className="w-3 h-3" /> Baixar
+                    </a>
+                    <button
+                      onClick={() => removeAudio()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20 text-[11px] font-bold text-red-300 hover:bg-red-500/20 transition"
+                    >
+                      <Trash2 className="w-3 h-3" /> Remover
+                    </button>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    player.currentAudio?.url === audioUrl
+                      ? player.stopAudio()
+                      : player.playAudio({ url: audioUrl as string, title: audioName || title })
+                  }
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#22c55e]/15 border border-[#22c55e]/30 text-[#22c55e] text-sm font-bold hover:bg-[#22c55e]/25 transition min-h-[44px]"
+                >
+                  {player.currentAudio?.url === audioUrl ? (
+                    <><Pause className="w-4 h-4" /> Tocando agora</>
+                  ) : (
+                    <><Play className="w-4 h-4" /> Ouvir</>
+                  )}
+                </button>
               </div>
             )}
           </div>
