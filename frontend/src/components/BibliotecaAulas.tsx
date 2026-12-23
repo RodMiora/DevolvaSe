@@ -360,6 +360,7 @@ type SortableModuleCardProps = {
   onToggleModule: (mid: string) => void;
   onSelectModule: () => void;
   onDeleteModule: (mid: string) => void;
+  onDeleteLesson: (lid: string) => void;
   selectedType: "module" | "lesson" | null;
   selectedLessonId: string | null;
   selectedModuleId: string | null;
@@ -379,6 +380,7 @@ function SortableModuleCard(props: SortableModuleCardProps) {
   const {
     mod, idxMod, modulesTotal, isOpen, isModuleSelected,
     onToggleModule, onSelectModule, onDeleteModule,
+    onDeleteLesson,
     selectedType, selectedLessonId, selectedModuleId,
     instrumentId, loadTree, menuOpenItemId, setMenuOpenItemId,
     onMoveModuleToPosition, onMoveLessonUp, onMoveLessonDown,
@@ -507,6 +509,7 @@ function SortableModuleCard(props: SortableModuleCardProps) {
                 onMoveDown={onMoveLessonDown}
                 onMoveToPosition={onMoveLessonToPosition}
                 onMoveToModule={onMoveLessonToModule}
+                onDeleteLesson={onDeleteLesson}
               />
             ))}
           </ul>
@@ -536,6 +539,7 @@ type SortableLessonCardProps = {
   onMoveDown: (lid: string) => void;
   onMoveToPosition: (lid: string, pos1Based: number) => void;
   onMoveToModule: (lid: string, targetModId: string) => void;
+  onDeleteLesson: (lid: string) => void;
 };
 
 function SortableLessonCard(props: SortableLessonCardProps) {
@@ -544,6 +548,7 @@ function SortableLessonCard(props: SortableLessonCardProps) {
     selectedType, selectedLessonId, selectedModuleId,
     menuOpenItemId, setMenuOpenItemId,
     onMoveUp, onMoveDown, onMoveToPosition, onMoveToModule,
+    onDeleteLesson,
   } = props;
   const lessonDragId = `lesson:${lesson.id}`;
   const sortable = useSortable({ id: lessonDragId });
@@ -596,9 +601,14 @@ function SortableLessonCard(props: SortableLessonCardProps) {
                 <FileText className="w-2.5 h-2.5" /> PDF
               </span>
             )}
+            {lesson.backing_track_url && (
+              <span className="inline-flex items-center gap-1 text-[#22c55e]/90">
+                <Music4 className="w-2.5 h-2.5" /> Áudio
+              </span>
+            )}
             {(lesson.support_links?.length ?? 0) > 0 && (
-              <span className="inline-flex items-center gap-1 text-purple-400/90">
-                <Link2 className="w-2.5 h-2.5" /> {lesson.support_links?.length} link{(lesson.support_links?.length ?? 0) > 1 ? "s" : ""}
+              <span className="inline-flex items-center gap-1 text-[#ef4444]/90">
+                <Play className="w-2.5 h-2.5" /> {lesson.support_links?.length} link{(lesson.support_links?.length ?? 0) > 1 ? "s" : ""}
               </span>
             )}
           </div>
@@ -631,6 +641,19 @@ function SortableLessonCard(props: SortableLessonCardProps) {
             />
           )}
         </div>
+        <button
+          type="button"
+          title="Apagar esta aula"
+          aria-label="Apagar esta aula"
+          onClick={(e) => {
+            e.stopPropagation();
+            setMenuOpenItemId(null);
+            onDeleteLesson(lesson.id);
+          }}
+          className="w-8 h-8 md:w-6 md:h-6 inline-flex items-center justify-center rounded-md hover:bg-[#ef4444]/10 text-zinc-400 hover:text-[#ef4444] shrink-0 transition"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+        </button>
       </div>
     </li>
   );
@@ -751,11 +774,6 @@ export default function BibliotecaAulas() {
         const data = await res.json().catch(() => ({} as any));
         const mods: ModuleRow[] = Array.isArray(data?.modules) ? data.modules : [];
         setModules(mods);
-        // Expande o 1º módulo por padrão para o usuário já ver as aulas
-        if (mods.length > 0) {
-          const firstId = mods[0].id;
-          setExpandedModules((prev) => ({ ...prev, [firstId]: true }));
-        }
       } else {
         setModules([]);
       }
@@ -773,6 +791,7 @@ export default function BibliotecaAulas() {
 
   // Quando troca instrumento
   useEffect(() => {
+    setExpandedModules({}); // troca de curso começa com tudo fechado
     if (selectedInstId) loadInstrumentTree(selectedInstId);
     else setModules([]);
   }, [selectedInstId, loadInstrumentTree]);
@@ -889,6 +908,38 @@ export default function BibliotecaAulas() {
     }
     return { mod: null, lesson: null, lessonIdx: -1 };
   };
+
+  const handleDeleteLesson = useCallback(
+    async (lessonId: string) => {
+      if (!lessonId) return;
+      const { lesson } = findModuleAndLessonByLessonId(lessonId);
+      const nome = lesson?.title ? `"${lesson.title}"` : "esta aula";
+      const extras: string[] = [];
+      if (lesson?.sheet_pdf_url) extras.push("PDF/cifra");
+      if (lesson?.backing_track_url) extras.push("áudio de acompanhamento");
+      if ((lesson?.support_links?.length ?? 0) > 0) extras.push(`${lesson?.support_links?.length} link(s)`);
+      const extraMsg = extras.length ? `\n\nTambém serão apagados: ${extras.join(", ")}.` : "";
+      if (!window.confirm(`Apagar a aula ${nome}?${extraMsg}\n\nEsta ação NÃO pode ser desfeita.`)) return;
+
+      try {
+        await apiFetch(
+          `/lessons/${lessonId}`,
+          { method: "DELETE" },
+          { throwOnError: true, prefix: "Erro ao apagar aula", bearer: true }
+        );
+        if (selectedLessonId === lessonId) {
+          setSelectedType(null);
+          setSelectedLessonId(null);
+        }
+        if (activeInstrument?.id) loadInstrumentTree(activeInstrument.id);
+      } catch (e) {
+        console.error("[handleDeleteLesson] Erro:", e);
+        apiAlert("Erro ao apagar aula", e);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [modules, selectedLessonId, activeInstrument?.id]
+  );
 
   const handleDragStart = (e: DragStartEvent) => {
     const { type, rawId } = parseDragId(e.active.id);
@@ -1324,6 +1375,7 @@ export default function BibliotecaAulas() {
                       onToggleModule={toggleModule}
                       onSelectModule={() => selectModule(mod.id)}
                       onDeleteModule={handleDeleteModule}
+                      onDeleteLesson={handleDeleteLesson}
                       selectedType={selectedType}
                       selectedLessonId={selectedLessonId}
                       selectedModuleId={selectedModuleId}
@@ -1661,8 +1713,10 @@ function ModuleEditor({
   );
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  // Modo de exibição (padrão) vs edição — evita toques acidentais, principalmente no celular.
+  const [isEditing, setIsEditing] = useState(false);
 
-  useEffect(() => {
+  const resetFromRow = useCallback(() => {
     if (!moduleRow) return;
     setTitle(moduleRow.title || "");
     setDescription(moduleRow.description || "");
@@ -1671,6 +1725,15 @@ function ModuleEditor({
     setEstimatedHours(String(moduleRow.estimated_hours ?? ""));
     setDifficulty(normalizeDifficulty(moduleRow.difficulty) ?? "");
   }, [moduleRow]);
+
+  useEffect(() => {
+    resetFromRow();
+  }, [resetFromRow]);
+
+  // Ao trocar de módulo, sempre volta para o modo de visualização.
+  useEffect(() => {
+    setIsEditing(false);
+  }, [moduleRow?.id]);
 
   async function save() {
     if (!instrumentId || !moduleRow) return;
@@ -1693,6 +1756,7 @@ function ModuleEditor({
       );
       if (res && res.ok) {
         onSaved();
+        setIsEditing(false);
       }
     } catch (e) {
       console.error("[ModuleEditor] Erro ao salvar:", e);
@@ -1730,7 +1794,9 @@ function ModuleEditor({
           <div className="text-[11px] uppercase font-bold tracking-wider text-zinc-500">
             {instrumentName} · Módulo
           </div>
-          <h2 className="mt-1 text-xl md:text-2xl font-bold text-white">Editando módulo</h2>
+          <h2 className="mt-1 text-xl md:text-2xl font-bold text-white break-words">
+            {isEditing ? "Editando módulo" : (moduleRow.title || "Módulo")}
+          </h2>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs md:text-sm text-zinc-500">
             <span>{nLessons} aula{nLessons === 1 ? "" : "s"}</span>
             <span className="text-zinc-700">·</span>
@@ -1754,17 +1820,81 @@ function ModuleEditor({
               <Trash2 className="w-4 h-4" /> {deleting ? "Apagando…" : "Apagar módulo"}
             </button>
           )}
-          <button
-            onClick={save}
-            disabled={saving || !title.trim()}
-            className="inline-flex items-center gap-2 px-4 py-3 md:py-2.5 rounded-xl bg-gradient-to-r from-[#22c55e] to-[#16a34a] text-white text-sm font-bold shadow-lg shadow-green-500/10 disabled:opacity-60 active:scale-[0.98] transition whitespace-nowrap min-h-[44px]"
-          >
-            <Save className="w-4 h-4" /> {saving ? "Salvando…" : "Salvar módulo"}
-          </button>
+          {isEditing ? (
+            <>
+              <button
+                onClick={() => { resetFromRow(); setIsEditing(false); }}
+                disabled={saving}
+                className="inline-flex items-center gap-2 px-3.5 py-3 md:py-2.5 rounded-xl bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white text-sm font-bold transition whitespace-nowrap min-h-[44px] disabled:opacity-60"
+              >
+                <X className="w-4 h-4" /> Cancelar
+              </button>
+              <button
+                onClick={save}
+                disabled={saving || !title.trim()}
+                className="inline-flex items-center gap-2 px-4 py-3 md:py-2.5 rounded-xl bg-gradient-to-r from-[#22c55e] to-[#16a34a] text-white text-sm font-bold shadow-lg shadow-green-500/10 disabled:opacity-60 active:scale-[0.98] transition whitespace-nowrap min-h-[44px]"
+              >
+                <Save className="w-4 h-4" /> {saving ? "Salvando…" : "Salvar módulo"}
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={() => setIsEditing(true)}
+              disabled={!moduleRow}
+              className="inline-flex items-center gap-2 px-4 py-3 md:py-2.5 rounded-xl bg-zinc-800 text-white hover:bg-zinc-700 text-sm font-bold transition whitespace-nowrap min-h-[44px] disabled:opacity-60"
+            >
+              <Pencil className="w-4 h-4" /> Editar módulo
+            </button>
+          )}
         </div>
       </header>
 
-      <div className="grid grid-cols-1 gap-5">
+      {/* ====== MODO VISUALIZAÇÃO (somente leitura) ====== */}
+      {!isEditing && (
+        <div className="grid grid-cols-1 gap-5">
+          <div className="grid grid-cols-1 md:grid-cols-[1fr_200px] gap-4">
+            <div>
+              <Label>Título do módulo</Label>
+              <ValueBox muted={!title}>{title || "Sem título"}</ValueBox>
+            </div>
+            <div>
+              <Label>Nível do módulo</Label>
+              <div className="w-full px-3.5 py-3 rounded-xl border border-white/5 bg-zinc-900/60">
+                {difficulty ? (
+                  <DifficultyBadge d={difficulty} long />
+                ) : (
+                  <span className="text-sm text-zinc-500">Sem nível</span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <Label>Descrição curta (1 linha, para listas)</Label>
+            <ValueBox muted={!description}>{description || "Sem descrição"}</ValueBox>
+          </div>
+
+          <div>
+            <Label>Horas estimadas para concluir o módulo</Label>
+            <ValueBox muted={!estimatedHours}>
+              {estimatedHours ? `${estimatedHours} horas de estudo sugerido` : "Não informado"}
+            </ValueBox>
+          </div>
+
+          <div>
+            <Label>Descrição longa / Programa completo do módulo</Label>
+            <ValueBox muted={!longDescription}>{longDescription || "Sem descrição"}</ValueBox>
+          </div>
+
+          <div>
+            <Label>Objetivos de aprendizagem</Label>
+            <ValueBox muted={!objectives}>{objectives || "Sem objetivos definidos"}</ValueBox>
+          </div>
+        </div>
+      )}
+
+      {/* ====== MODO EDIÇÃO ====== */}
+      <div className={cn("grid grid-cols-1 gap-5", !isEditing && "hidden")}>
         <div>
           <Label>Título do módulo</Label>
           <input

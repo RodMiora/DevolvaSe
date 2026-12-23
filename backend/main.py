@@ -2668,31 +2668,31 @@ async def delete_lesson(lesson_id: str):
 
         lesson = lesson_result.data[0]
 
-        try:
-            if lesson.get('video_url'):
-                video_url = lesson['video_url']
-                r2_key = None
-                print(f"DEBUG: Tentando extrair r2_key da URL: {video_url}")
+        def _r2_key_from_url(u: Optional[str]) -> Optional[str]:
+            if not u:
+                return None
+            public_url_prefix = f"{settings.R2_PUBLIC_URL}/"
+            if u.startswith(public_url_prefix):
+                return u[len(public_url_prefix):]
+            endpoint_url_prefix = f"{settings.R2_ENDPOINT_URL}/{settings.R2_BUCKET_NAME}/"
+            if u.startswith(endpoint_url_prefix):
+                return u[len(endpoint_url_prefix):]
+            return None
 
-                public_url_prefix = f"{settings.R2_PUBLIC_URL}/"
-                if video_url.startswith(public_url_prefix):
-                    r2_key = video_url[len(public_url_prefix):]
-                    print(f"DEBUG: Extraído r2_key da public_url: {r2_key}")
-                else:
-                    endpoint_url_prefix = f"{settings.R2_ENDPOINT_URL}/{settings.R2_BUCKET_NAME}/"
-                    if video_url.startswith(endpoint_url_prefix):
-                        r2_key = video_url[len(endpoint_url_prefix):]
-                        print(f"DEBUG: Extraído r2_key da endpoint_url: {r2_key}")
-
-                if r2_key:
-                    print(f"DEBUG: Excluindo arquivo do R2 com key: {r2_key}")
-                    response = s3_client.delete_object(Bucket=settings.R2_BUCKET_NAME, Key=r2_key)
-                    print(f"DEBUG: Resposta do R2 ao deletar: {response}")
-                else:
-                    print(f"AVISO: Não foi possível extrair o r2_key da URL: {video_url}")
-        except Exception as r2_error:
-            print(f"ERRO AO EXCLUIR ARQUIVO DO R2: {r2_error}")
-            print(f"Stack trace do erro R2: {traceback.format_exc()}")
+        # Apaga do R2 todos os arquivos vinculados à aula (vídeo, PDF/cifra e áudio).
+        for _field in ("video_url", "sheet_pdf_url", "backing_track_url"):
+            _u = lesson.get(_field)
+            if not _u:
+                continue
+            r2_key = _r2_key_from_url(_u)
+            if r2_key:
+                try:
+                    s3_client.delete_object(Bucket=settings.R2_BUCKET_NAME, Key=r2_key)
+                    print(f"[delete-lesson] R2 removido ({_field}): {r2_key}")
+                except Exception as r2_error:
+                    print(f"[delete-lesson] ERRO AO EXCLUIR ARQUIVO DO R2 ({_field}): {r2_error}")
+            else:
+                print(f"[delete-lesson] AVISO: não foi possível extrair o r2_key de {_field}: {_u}")
 
         print(f"DEBUG: Excluindo aula do banco com ID: {lesson_id}")
         def _lesson_del(c: Client):
