@@ -1,0 +1,36 @@
+name: Keep-alive (Render)
+
+# Mantém a instância free do Render acordada.
+# O plano free do Render hiberna após ~15 min sem tráfego, e a primeira
+# requisição depois disso demora ~50 segundos. Este ping periódico evita isso.
+#
+# O GitHub pode atrasar alguns minutos em horários de pico, por isso o intervalo
+# de 10 min (bem abaixo dos 15 min que o Render leva para hibernar).
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  # Permite disparar manualmente em Actions -> Keep-alive (Render) -> Run workflow
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping /healthz (mantém o backend acordado)
+        run: |
+          URL="https://devolvase.onrender.com/healthz"
+          for tentativa in 1 2 3; do
+            code=$(curl -s -o /tmp/out.txt -w "%{http_code}" --max-time 90 "$URL" || true)
+            echo "Tentativa $tentativa -> HTTP $code"
+            cat /tmp/out.txt 2>/dev/null || true
+            echo
+            if [ "$code" = "200" ]; then
+              echo "OK: servidor acordado."
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "Nao foi possivel acordar o servidor nas 3 tentativas."
+          exit 1

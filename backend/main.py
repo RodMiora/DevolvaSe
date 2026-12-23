@@ -673,6 +673,34 @@ NOTIFY pgrst, 'reload schema';
 
 _schema_bootstrapped_flag = {"done": False}
 
+
+# ==== Rotas públicas de saúde (sem token) ====
+# O Render usa "/" como health check por padrão. Sem uma rota raiz ele recebe 404,
+# o que pode fazer o serviço ser tratado como instável. Estas rotas também são o
+# alvo do keep-alive que evita a instância free hibernar por inatividade (~50s p/ acordar).
+def _health_payload() -> dict:
+    return {
+        "status": "ok",
+        "service": "devolvase-api",
+        "time": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+async def root_health():
+    return _health_payload()
+
+
+@app.api_route("/health", methods=["GET", "HEAD"], include_in_schema=False)
+async def health_check():
+    return _health_payload()
+
+
+@app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
+async def healthz_check():
+    return _health_payload()
+
+
 @app.on_event("startup")
 async def on_app_startup():
     """Loga instruções SQL e tenta bootstrap se possível via RPC util_bootstrap (se existir)."""
