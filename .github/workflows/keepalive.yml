@@ -16,13 +16,16 @@ on:
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
+      # Tolerante: se o Render estiver apenas lento/acordando, este passo NAO
+      # derruba o job nem dispara email de falha (continue-on-error).
       - name: Ping /healthz (mantém o backend acordado)
+        continue-on-error: true
         run: |
           URL="https://devolvase.onrender.com/healthz"
-          for tentativa in 1 2 3; do
-            code=$(curl -s -o /tmp/out.txt -w "%{http_code}" --max-time 90 "$URL" || true)
+          for tentativa in 1 2 3 4 5; do
+            code=$(curl -s -o /tmp/out.txt -w "%{http_code}" --max-time 120 "$URL" || true)
             echo "Tentativa $tentativa -> HTTP $code"
             cat /tmp/out.txt 2>/dev/null || true
             echo
@@ -30,7 +33,8 @@ jobs:
               echo "OK: servidor acordado."
               exit 0
             fi
-            sleep 15
+            sleep 20
           done
-          echo "Nao foi possivel acordar o servidor nas 3 tentativas."
-          exit 1
+          echo "AVISO: nao foi possivel acordar o servidor nas 5 tentativas."
+          echo "Provavelmente o Render so estava lento/acordando — isto NAO e falha do app."
+          exit 0

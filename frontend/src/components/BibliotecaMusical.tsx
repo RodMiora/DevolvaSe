@@ -118,7 +118,6 @@ const SimpleModal: React.FC<{
   closeOnEsc?: boolean;
   onRequestClose?: () => boolean | void;
 }> = ({ open, title, onClose, children, maxWidthClass = "max-w-2xl", closeOnOverlayClick = true, closeOnEsc = true, onRequestClose }) => {
-  if (!open) return null;
   const handleRequestClose = () => {
     if (onRequestClose) {
       const allow = onRequestClose();
@@ -126,6 +125,9 @@ const SimpleModal: React.FC<{
     }
     onClose();
   };
+  // ⚠️ O early return DEVE vir DEPOIS de todos os hooks. Chamar `useEffect`
+  // após um `return` condicional quebra a ordem dos hooks e faz o React 19
+  // logar "Internal React error: Expected static flag was missing".
   useEffect(() => {
     if (!open || !closeOnEsc) return;
     const onKey = (e: KeyboardEvent) => {
@@ -135,6 +137,8 @@ const SimpleModal: React.FC<{
     return () => document.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, closeOnEsc]);
+
+  if (!open) return null;
 
   return (
     <div className="fixed inset-0 z-[150] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
@@ -262,6 +266,76 @@ const SelectInput: React.FC<{
     </label>
   );
 };
+
+const MultiSelectDropdown: React.FC<{
+  label: string;
+  options: { value: string; label: string }[];
+  selected: string[];
+  onToggle: (value: string) => void;
+  placeholder?: string;
+}> = ({ label, options, selected, onToggle, placeholder = "Selecione..." }) => {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const selLabels = options.filter(o => selected.includes(o.value)).map(o => o.label);
+
+  return (
+    <div className="block space-y-1.5 relative" ref={ref}>
+      <span className="text-[11px] md:text-xs font-bold text-zinc-400 uppercase tracking-wide">{label}</span>
+      <button
+        type="button"
+        onClick={() => setOpen(v => !v)}
+        className={cn(
+          "w-full px-3.5 py-3 rounded-xl bg-zinc-900 border border-white/5 outline-none text-sm transition flex items-center justify-between gap-2 text-left",
+          open && "border-[#f97316]/40",
+          selLabels.length > 0 ? "text-white" : "text-zinc-500"
+        )}
+      >
+        <span className="truncate">{selLabels.length > 0 ? selLabels.join(", ") : placeholder}</span>
+        <ChevronDown className={cn("w-4 h-4 shrink-0 text-zinc-500 transition-transform", open && "rotate-180")} />
+      </button>
+      {open && (
+        <div className="absolute z-[60] mt-1 w-full max-h-[240px] overflow-y-auto rounded-xl border border-white/10 bg-[#0d0d0d] shadow-2xl p-1.5 space-y-0.5">
+          {options.map((o) => {
+            const active = selected.includes(o.value);
+            return (
+              <label key={o.value} className={cn(
+                "flex items-center gap-2 cursor-pointer select-none px-2.5 py-2 rounded-lg text-sm transition",
+                active ? "bg-[#f97316]/10 text-[#f97316]" : "text-zinc-200 hover:bg-zinc-800"
+              )}>
+                <input type="checkbox" checked={active} onChange={() => onToggle(o.value)}
+                  className="w-4 h-4 accent-[#f97316] shrink-0" />
+                <span className="truncate">{o.label}</span>
+              </label>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const FilterCheckbox: React.FC<{ label: string; value: boolean; onChange: (v: boolean) => void }> = ({ label, value, onChange }) => (
+  <label className="flex items-center gap-2 cursor-pointer select-none p-2.5 rounded-xl bg-zinc-900 border border-white/5 hover:bg-zinc-800 transition justify-center">
+    <input type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)}
+      className="w-4 h-4 accent-[#f97316] shrink-0" />
+    <span className="text-[12px] md:text-sm font-bold text-zinc-200">{label}</span>
+  </label>
+);
 
 const CheckboxSwitch: React.FC<{
   label: string;
@@ -437,7 +511,11 @@ export default function BibliotecaMusical({ teacherId }: { teacherId?: string | 
   const [fTimeSignature, setFTimeSignature] = useState("");
   const [fObjectiveId, setFObjectiveId] = useState("");
   const [fTechniqueId, setFTechniqueId] = useState("");
-  const [fMaxChords, setFMaxChords] = useState<number | null>(null);
+  const [fChordCounts, setFChordCounts] = useState<number[]>([]);
+  const [fChordAbove7, setFChordAbove7] = useState(false);
+  const [fHasBarre, setFHasBarre] = useState(false);
+  const [fHas7th, setFHas7th] = useState(false);
+  const [fHasExt, setFHasExt] = useState(false);
   const [fOnlyFavorites, setFOnlyFavorites] = useState(false);
 
   // Seleções
@@ -535,7 +613,11 @@ export default function BibliotecaMusical({ teacherId }: { teacherId?: string | 
       if (fTimeSignature) params.append('time_signature', fTimeSignature);
       if (fObjectiveId) params.append('objective_id', fObjectiveId);
       if (fTechniqueId) params.append('technique_id', fTechniqueId);
-      if (fMaxChords !== null) params.append('max_chords', String(fMaxChords));
+      if (fChordCounts.length > 0) params.append('chord_counts', fChordCounts.join(','));
+      if (fChordAbove7) params.append('chord_count_min', '8');
+      if (fHasBarre) params.append('has_barre_chord', 'true');
+      if (fHas7th) params.append('has_7th_chords', 'true');
+      if (fHasExt) params.append('has_extended_chords', 'true');
       if (fOnlyFavorites) params.append('only_favorites', 'true');
       if (teacherId) params.append('teacher_id', teacherId);
 
@@ -552,7 +634,7 @@ export default function BibliotecaMusical({ teacherId }: { teacherId?: string | 
     // é feita por um efeito separado abaixo. Colocar `selectedSong` aqui recriava
     // este callback a cada seleção, disparando um loop infinito de refetch que
     // empurrava a página para baixo e nunca voltava.
-  }, [fSearch, fInstrumentId, fPredominantId, fLevel, fStyle, fTimeSignature, fObjectiveId, fTechniqueId, fMaxChords, fOnlyFavorites, teacherId]);
+  }, [fSearch, fInstrumentId, fPredominantId, fLevel, fStyle, fTimeSignature, fObjectiveId, fTechniqueId, fChordCounts, fChordAbove7, fHasBarre, fHas7th, fHasExt, fOnlyFavorites, teacherId]);
 
   useEffect(() => { void loadCatalogs(); }, [loadCatalogs]);
   useEffect(() => { void loadSongs(); }, [loadSongs]);
@@ -975,7 +1057,7 @@ export default function BibliotecaMusical({ teacherId }: { teacherId?: string | 
       )}
 
       {/* ============ HEADER ============ */}
-      <header className="border-b border-white/5 bg-[#0d0d0d]/60 backdrop-blur px-2.5 md:px-8 py-2.5 md:py-5 space-y-2 md:space-y-4">
+      <header className="relative z-20 border-b border-white/5 bg-[#0d0d0d]/60 backdrop-blur px-2.5 md:px-8 py-2.5 md:py-5 space-y-2 md:space-y-4">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-3">
           <div className="flex items-center gap-2 md:gap-3">
             <div className="w-9 h-9 md:w-11 md:h-11 rounded-xl md:rounded-2xl bg-gradient-to-br from-[#f97316]/30 via-[#a855f7]/30 to-[#22c55e]/30 flex items-center justify-center text-xl md:text-2xl border border-white/5 shrink-0">
@@ -1052,7 +1134,24 @@ export default function BibliotecaMusical({ teacherId }: { teacherId?: string | 
               options={catalogs.objectives.map(i => ({ value: i.id, label: i.name }))} />
             <SelectInput label="Técnica" value={fTechniqueId} onChange={setFTechniqueId}
               options={catalogs.techniques.map(i => ({ value: i.id, label: `${i.name}${i.category ? ` (${i.category})` : ""}` }))} />
-            <NumInput label="Máximo de acordes" value={fMaxChords} onChange={setFMaxChords} placeholder="ex: 3" />
+            <MultiSelectDropdown
+              label="Acordes"
+              selected={[...fChordCounts.map(String), ...(fChordAbove7 ? ["above7"] : [])]}
+              onToggle={(v) => {
+                if (v === "above7") setFChordAbove7(p => !p);
+                else {
+                  const n = Number(v);
+                  setFChordCounts(prev => prev.includes(n) ? prev.filter(x => x !== n) : [...prev, n].sort((a, b) => a - b));
+                }
+              }}
+              options={[
+                ...[2, 3, 4, 5, 6, 7].map((n) => ({ value: String(n), label: `${n} acordes` })),
+                { value: "above7", label: "Mais de 7 acordes" },
+              ]}
+            />
+            <FilterCheckbox label="Possui pestana" value={fHasBarre} onChange={setFHasBarre} />
+            <FilterCheckbox label="Possui 7ª" value={fHas7th} onChange={setFHas7th} />
+            <FilterCheckbox label="Possui extensões" value={fHasExt} onChange={setFHasExt} />
             <label className="flex items-center gap-2 cursor-pointer col-span-2 md:col-span-1 p-2.5 rounded-xl bg-zinc-900 border border-white/5 hover:bg-zinc-800 transition self-stretch justify-center">
               <input type="checkbox" checked={fOnlyFavorites} onChange={(e) => setFOnlyFavorites(e.target.checked)}
                 className="w-4 h-4 accent-[#f97316]" />

@@ -3807,6 +3807,11 @@ def _lib_music_query_songs_sync(
     objective_id: Optional[str] = None,
     technique_id: Optional[str] = None,
     max_chords: Optional[int] = None,
+    chord_counts: Optional[list[int]] = None,
+    chord_count_min: Optional[int] = None,
+    has_barre_chord: Optional[bool] = None,
+    has_7th_chords: Optional[bool] = None,
+    has_extended_chords: Optional[bool] = None,
     bpm_min: Optional[int] = None,
     bpm_max: Optional[int] = None,
     rhythm_complexity: Optional[str] = None,
@@ -3837,6 +3842,17 @@ def _lib_music_query_songs_sync(
         if time_signature: q = q.eq('time_signature', time_signature)
         if predominant_instrument_id: q = q.eq('predominant_instrument_id', predominant_instrument_id)
         if max_chords is not None: q = q.lte('chord_count', max_chords)
+        _cc = [int(x) for x in chord_counts] if chord_counts else []
+        if _cc and chord_count_min is not None:
+            _csv = ",".join(str(x) for x in _cc)
+            q = q.or_(f"chord_count.in.({_csv}),chord_count.gte.{int(chord_count_min)}")
+        elif _cc:
+            q = q.in_('chord_count', _cc)
+        elif chord_count_min is not None:
+            q = q.gte('chord_count', int(chord_count_min))
+        if has_barre_chord: q = q.eq('has_barre_chord', True)
+        if has_7th_chords: q = q.eq('has_7th_chords', True)
+        if has_extended_chords: q = q.eq('has_extended_chords', True)
         if bpm_min is not None: q = q.gte('bpm', bpm_min)
         if bpm_max is not None: q = q.lte('bpm', bpm_max)
         if rhythm_complexity: q = q.eq('rhythm_complexity', rhythm_complexity)
@@ -4149,6 +4165,11 @@ async def admin_music_list_songs(
     objective_id: Optional[str] = None,
     technique_id: Optional[str] = None,
     max_chords: Optional[int] = None,
+    chord_counts: Optional[str] = None,
+    chord_count_min: Optional[int] = None,
+    has_barre_chord: Optional[bool] = None,
+    has_7th_chords: Optional[bool] = None,
+    has_extended_chords: Optional[bool] = None,
     bpm_min: Optional[int] = None,
     bpm_max: Optional[int] = None,
     rhythm_complexity: Optional[str] = None,
@@ -4164,6 +4185,14 @@ async def admin_music_list_songs(
     from concurrent.futures import ThreadPoolExecutor
     import asyncio as _aio
     try:
+        chord_count_list: Optional[list[int]] = None
+        if chord_counts:
+            try:
+                parsed = [int(x) for x in str(chord_counts).split(',') if str(x).strip() != '']
+                chord_count_list = parsed or None
+            except Exception:
+                chord_count_list = None
+
         def _sync() -> list[dict[str, Any]]:
             return _lib_music_query_songs_sync(
                 search=search,
@@ -4175,6 +4204,11 @@ async def admin_music_list_songs(
                 objective_id=objective_id,
                 technique_id=technique_id,
                 max_chords=max_chords,
+                chord_counts=chord_count_list,
+                chord_count_min=chord_count_min,
+                has_barre_chord=has_barre_chord,
+                has_7th_chords=has_7th_chords,
+                has_extended_chords=has_extended_chords,
                 bpm_min=bpm_min,
                 bpm_max=bpm_max,
                 rhythm_complexity=rhythm_complexity,
