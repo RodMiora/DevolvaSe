@@ -1193,7 +1193,7 @@ async def create_student(student: StudentCreate):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.put("/admin/students/{student_id}")
-async def update_student(student_id: str, student: StudentUpdate):
+def update_student(student_id: str, student: StudentUpdate):
     try:
         profile_data = {}
         if student.full_name:
@@ -1402,7 +1402,7 @@ async def toggle_lesson_lock(request: ToggleLessonLockRequest):
 
 
 @app.post("/admin/approve-lesson")
-async def approve_lesson(request: ApproveLessonRequest):
+def approve_lesson(request: ApproveLessonRequest):
     try:
         print(f"✅ Aprovando aula...")
         print(f"   student_id: {request.student_id}")
@@ -1487,7 +1487,7 @@ async def approve_lesson(request: ApproveLessonRequest):
 
 
 @app.post("/admin/bootstrap-schema")
-async def bootstrap_schema_endpoint(payload: Optional[dict] = None):
+def bootstrap_schema_endpoint(payload: Optional[dict] = None):
     """Executa o bootstrap do schema (coluna status/updated_at) se tiver permissao.
     Como o PostgREST NAO executa DDL (ALTER TABLE), precisamos de uma funcao SQL SECURITY DEFINER
     chamada `util_exec_sql(sql_text TEXT)` criada uma vez no painel SQL. Se ela nao existir,
@@ -1564,7 +1564,7 @@ async def reload_schema(req: Optional[ReloadSchemaRequest] = None):
 # =====================================================================
 
 @app.get("/admin/enrollments/{student_id}/{instrument_id}")
-async def get_enrollment(student_id: str, instrument_id: str):
+def get_enrollment(student_id: str, instrument_id: str):
     """Retorna o prontuário (posição atual) de 1 aluno em 1 instrumento.
     Se ainda não existe, retorna { enrollment: None } para o frontend criar em branco.
     Não falha 500 se a tabela ainda não existe no ambiente.
@@ -1600,7 +1600,7 @@ async def get_enrollment(student_id: str, instrument_id: str):
 
 
 @app.post("/admin/enrollments")
-async def upsert_enrollment(req: EnrollmentUpsertRequest):
+def upsert_enrollment(req: EnrollmentUpsertRequest):
     """Cria ou atualiza (upsert pela unique student+instrument) o prontuário."""
     try:
         label = f"upsert-enrollment({req.student_id[:8]}..,{req.instrument_id[:8]}..)"
@@ -1631,7 +1631,7 @@ async def upsert_enrollment(req: EnrollmentUpsertRequest):
 
 
 @app.get("/admin/notes/{student_id}/{instrument_id}")
-async def list_instructor_notes(student_id: str, instrument_id: str):
+def list_instructor_notes(student_id: str, instrument_id: str):
     """Histórico de anotações do professor no par (aluno, instrumento), + recente primeiro."""
     try:
         label = f"list-notes({student_id[:8]}..,{instrument_id[:8]}..)"
@@ -1654,7 +1654,7 @@ async def list_instructor_notes(student_id: str, instrument_id: str):
 
 
 @app.post("/admin/notes")
-async def create_instructor_note(req: InstructorNoteCreateRequest):
+def create_instructor_note(req: InstructorNoteCreateRequest):
     """Adiciona uma nova anotação ao histórico (append-only)."""
     if not req.body or not req.body.strip():
         raise HTTPException(status_code=422, detail="body (texto da anotacao) obrigatorio")
@@ -1686,7 +1686,7 @@ async def create_instructor_note(req: InstructorNoteCreateRequest):
 
 
 @app.patch("/admin/notes/{note_id}")
-async def update_instructor_note(note_id: str, req: InstructorNoteUpdateRequest):
+def update_instructor_note(note_id: str, req: InstructorNoteUpdateRequest):
     """Edita anotação existente (só título e/ou corpo)."""
     try:
         patch = {}
@@ -1720,7 +1720,7 @@ async def update_instructor_note(note_id: str, req: InstructorNoteUpdateRequest)
 
 
 @app.delete("/admin/notes/{note_id}")
-async def delete_instructor_note(note_id: str):
+def delete_instructor_note(note_id: str):
     """Exclui uma anotação do histórico."""
     try:
         label = f"delete-note({note_id[:8]}..)"
@@ -1742,7 +1742,7 @@ async def delete_instructor_note(note_id: str):
 # FASE 3 - DIÁRIO DE TREINO (Practice Logs) - Endpoints
 # =====================================================================
 @app.post("/student/practice-logs")
-async def create_practice_log(request: PracticeLogCreateRequest, http_request: Request):
+def create_practice_log(request: PracticeLogCreateRequest, http_request: Request):
     """Registra um treino no diário do aluno."""
     _enforce_self_id(http_request, request.student_id)
     try:
@@ -1777,7 +1777,7 @@ async def create_practice_log(request: PracticeLogCreateRequest, http_request: R
 
 
 @app.get("/student/practice-logs/{student_id}")
-async def get_student_practice_logs(student_id: str, limit: int = 90):
+def get_student_practice_logs(student_id: str, limit: int = 90):
     """Aluno consulta o próprio histórico de treinos."""
     try:
         lim = max(1, min(int(limit), 365))
@@ -1802,7 +1802,7 @@ async def get_student_practice_logs(student_id: str, limit: int = 90):
 
 
 @app.get("/admin/practice-logs/{student_id}")
-async def get_admin_practice_logs(student_id: str, limit: int = 90):
+def get_admin_practice_logs(student_id: str, limit: int = 90):
     """Professor consulta o histórico de treinos de um aluno."""
     try:
         lim = max(1, min(int(limit), 365))
@@ -1830,7 +1830,7 @@ async def get_admin_practice_logs(student_id: str, limit: int = 90):
 # FASE 4 - NOTIFICAÇÕES EM-APP (Sininho) - Endpoints
 # =====================================================================
 @app.get("/notifications/{user_id}")
-async def list_user_notifications(user_id: str, limit: int = 50, only_unread: bool = False):
+def list_user_notifications(user_id: str, limit: int = 50, only_unread: bool = False):
     """Lista notificações de 1 usuário (aluno ou professor)."""
     try:
         lim = max(1, min(int(limit), 200))
@@ -1858,7 +1858,7 @@ async def list_user_notifications(user_id: str, limit: int = 50, only_unread: bo
 
 
 @app.get("/notifications/{user_id}/unread-count")
-async def get_user_unread_notification_count(user_id: str):
+def get_user_unread_notification_count(user_id: str):
     """Retorna apenas a contagem de não lidas (barato para polling)."""
     try:
         label = f"unread-count-notif({user_id[:8]}..)"
@@ -1883,7 +1883,7 @@ async def get_user_unread_notification_count(user_id: str):
 
 
 @app.patch("/notifications/{user_id}/mark-read")
-async def mark_notification_read(user_id: str, req: NotificationMarkReadRequest):
+def mark_notification_read(user_id: str, req: NotificationMarkReadRequest):
     """Marca 1 notificação como lida."""
     try:
         label = f"mark-read-notif({req.notification_id[:8]}..)"
@@ -1905,7 +1905,7 @@ async def mark_notification_read(user_id: str, req: NotificationMarkReadRequest)
 
 
 @app.patch("/notifications/{user_id}/mark-all-read")
-async def mark_all_notifications_read(user_id: str):
+def mark_all_notifications_read(user_id: str):
     """Marca TODAS as notificações do usuário como lidas."""
     try:
         label = f"mark-all-read-notif({user_id[:8]}..)"
@@ -1927,7 +1927,7 @@ async def mark_all_notifications_read(user_id: str):
 
 
 @app.post("/admin/send-lesson-feedback")
-async def send_lesson_feedback(request: LessonFeedbackRequest):
+def send_lesson_feedback(request: LessonFeedbackRequest):
     try:
         print(f"💬 Enviando feedback da aula para o chat...")
         print(f"   teacher_id: {request.teacher_id}")
@@ -2686,7 +2686,7 @@ async def upload_lesson_video(
         if os.path.exists(temp_output): os.remove(temp_output)
 
 @app.delete("/lessons/{lesson_id}")
-async def delete_lesson(lesson_id: str):
+def delete_lesson(lesson_id: str):
     try:
         def _lesson_get(c: Client):
             return c.table('lessons').select('*').eq('id', lesson_id).execute()
@@ -2738,7 +2738,7 @@ async def delete_lesson(lesson_id: str):
 
 
 @app.put("/lessons/{lesson_id}")
-async def update_lesson(lesson_id: str, lesson_data: LessonUpdate):
+def update_lesson(lesson_id: str, lesson_data: LessonUpdate):
     try:
         update_data = {}
         if lesson_data.title is not None:
@@ -2807,12 +2807,12 @@ async def update_lesson(lesson_id: str, lesson_data: LessonUpdate):
 
 # Instruments (Courses) Endpoints
 @app.get("/instruments")
-async def get_instruments():
+def get_instruments():
     result = supabase_admin.table('instruments').select('*').order('created_at').execute()
     return {"success": True, "data": result.data}
 
 @app.post("/instruments")
-async def create_instrument(instrument: InstrumentCreate):
+def create_instrument(instrument: InstrumentCreate):
     # Check if instrument already exists
     existing = supabase_admin.table('instruments').select('*').eq('name', instrument.name).execute()
     if existing.data:
@@ -2822,20 +2822,20 @@ async def create_instrument(instrument: InstrumentCreate):
     return {"success": True, "data": result.data[0]}
 
 @app.put("/instruments/{instrument_id}")
-async def update_instrument(instrument_id: str, instrument: InstrumentUpdate):
+def update_instrument(instrument_id: str, instrument: InstrumentUpdate):
     result = supabase_admin.table('instruments').update({"name": instrument.name}).eq('id', instrument_id).execute()
     if not result.data:
         raise HTTPException(status_code=404, detail="Instrument not found")
     return {"success": True, "data": result.data[0]}
 
 @app.delete("/instruments/{instrument_id}")
-async def delete_instrument(instrument_id: str):
+def delete_instrument(instrument_id: str):
     result = supabase_admin.table('instruments').delete().eq('id', instrument_id).execute()
     return {"success": True}
 
 # Modules Endpoints
 @app.get("/instruments/{instrument_id}/modules")
-async def get_modules(instrument_id: str):
+def get_modules(instrument_id: str):
     result = supabase_admin.table('modules').select('*').eq('instrument_id', instrument_id).order('order').execute()
     return {"success": True, "data": result.data}
 
@@ -2926,7 +2926,7 @@ async def create_module(module: ModuleCreate):
     return {"success": True, "data": created}
 
 @app.put("/modules/{module_id}")
-async def update_module(module_id: str, module: ModuleUpdate):
+def update_module(module_id: str, module: ModuleUpdate):
     update_data = {}
     if module.title:
         update_data["title"] = module.title
@@ -3014,7 +3014,7 @@ async def update_module(module_id: str, module: ModuleUpdate):
     return payload
 
 @app.delete("/modules/{module_id}")
-async def delete_module(module_id: str):
+def delete_module(module_id: str):
     result = supabase_admin.table('modules').delete().eq('id', module_id).execute()
     return {"success": True}
 
@@ -3035,7 +3035,7 @@ BIBLIOTECA_INSTRUMENTOS_FIXOS: list[tuple[str, str]] = [
 
 
 @app.post("/admin/library/bootstrap")
-async def admin_library_bootstrap(payload: Optional[dict] = None):
+def admin_library_bootstrap(payload: Optional[dict] = None):
     """Cria os 6 instrumentos fixos (se não existirem). Idempotente.
     NÃO sobrescreve instrumentos já existentes com o mesmo nome."""
     try:
@@ -3065,68 +3065,91 @@ async def admin_library_bootstrap(payload: Optional[dict] = None):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _fetch_all_rows(table: str, columns: str, order: Optional[str] = None, page_size: int = 1000) -> list[dict]:
+    """Busca TODAS as linhas de uma tabela paginando com Range (o PostgREST corta em
+    ~1000 linhas por resposta). Evita o padrao N+1 de consultar por item."""
+    rows: list[dict] = []
+    start = 0
+    while True:
+        def _q(c: Client, s=start, ps=page_size, t=table, cols=columns, o=order):
+            query = c.table(t).select(cols).range(s, s + ps - 1)
+            if o:
+                query = query.order(o)
+            return query.execute()
+        r = execute_supabase_with_retry(_q, operation_label=f"lib-fetch-all:{table}")
+        batch = r.data or []
+        rows.extend(batch)
+        if len(batch) < page_size:
+            break
+        start += page_size
+    return rows
+
+
 @app.get("/admin/library/instruments")
 async def admin_library_list_instruments():
-    """Retorna instrumentos + qtd de módulos e aulas em cada um (para a UI inicial)."""
+    """Retorna instrumentos + qtd de módulos e aulas em cada um (para a UI inicial).
+
+    Antes fazia N+1: ~13 consultas SEQUENCIAIS ao Supabase (1 por instrumento + 1 por
+    bloco de módulos). Agora são 3 consultas no total (instrumentos, módulos, aulas),
+    e tudo roda fora do event loop para não travar o worker único."""
     try:
-        def _sel_inst(c: Client):
-            return c.table('instruments').select('*').order('created_at').execute()
-        try:
-            inst_r = execute_supabase_with_retry(_sel_inst, operation_label="lib-list-instruments")
-        except Exception:
-            inst_r = supabase_admin.table('instruments').select('*').order('created_at').execute()
-        rows = inst_r.data or []
-
-        # Monta uma lista completa, garantindo os 6 fixos apareçam mesmo que não existam no banco ainda
-        fixed_ids: dict[str, dict[str, Any]] = {}
-        for r in rows:
-            fixed_ids[r.get('name') or ''] = r
-        ordered: list[dict[str, Any]] = []
-        for nome, emoji in BIBLIOTECA_INSTRUMENTOS_FIXOS:
-            hit = fixed_ids.get(nome)
-            if hit:
-                ordered.append({**hit, "emoji": emoji, "is_fixed": True})
-            else:
-                ordered.append({"id": None, "name": nome, "emoji": emoji, "is_fixed": True, "missing": True})
-        # Append instrumentos extras (caso existam)
-        fixed_set = {n for n, _ in BIBLIOTECA_INSTRUMENTOS_FIXOS}
-        for r in rows:
-            if (r.get('name') or '') not in fixed_set:
-                ordered.append({**r, "emoji": "🎵", "is_fixed": False})
-
-        # Conta módulos e aulas por instrumento
-        for inst in ordered:
-            if not inst.get('id'):
-                inst["modules_count"] = 0
-                inst["lessons_count"] = 0
-                continue
+        def _work():
+            # 1) Instrumentos
+            def _sel_inst(c: Client):
+                return c.table('instruments').select('*').order('created_at').execute()
             try:
-                def _sel_mods(c: Client, iid=inst['id']):
-                    return c.table('modules').select('id').eq('instrument_id', iid).execute()
-                try:
-                    mr = execute_supabase_with_retry(_sel_mods, operation_label=f"lib-count-modules:{inst['id'][:8]}")
-                except Exception:
-                    mr = supabase_admin.table('modules').select('id').eq('instrument_id', inst['id']).execute()
-                m_ids = [m['id'] for m in (mr.data or [])]
-                inst["modules_count"] = len(m_ids)
-                lcount = 0
-                if m_ids:
-                    # Faz chunks de 100 (limite postgrest)
-                    for chunk_start in range(0, len(m_ids), 100):
-                        chunk = m_ids[chunk_start:chunk_start + 100]
-                        def _sel_lessons(c: Client, ch=chunk):
-                            return c.table('lessons').select('id').in_('module_id', ch).execute()
-                        try:
-                            lr = execute_supabase_with_retry(_sel_lessons, operation_label=f"lib-count-lessons:{inst['id'][:8]}..")
-                        except Exception:
-                            lr = supabase_admin.table('lessons').select('id').in_('module_id', chunk).execute()
-                        lcount += len(lr.data or [])
-                inst["lessons_count"] = lcount
-            except Exception as _e:
-                inst["modules_count"] = 0
-                inst["lessons_count"] = 0
-                print(f"[library] WARN contagem instrumento {inst.get('name')}: {type(_e).__name__}: {str(_e)[:120]}")
-        return {"success": True, "instruments": ordered}
+                inst_r = execute_supabase_with_retry(_sel_inst, operation_label="lib-list-instruments")
+            except Exception:
+                inst_r = supabase_admin.table('instruments').select('*').order('created_at').execute()
+            rows = inst_r.data or []
+
+            # 2) TODOS os módulos de uma vez -> módulos por instrumento + mapa módulo->instrumento
+            mods = _fetch_all_rows('modules', 'id,instrument_id', order='id')
+            modules_per_inst: dict[str, int] = {}
+            inst_of_module: dict[str, str] = {}
+            for m in mods:
+                iid = m.get('instrument_id')
+                mid = m.get('id')
+                if not iid or not mid:
+                    continue
+                modules_per_inst[iid] = modules_per_inst.get(iid, 0) + 1
+                inst_of_module[mid] = iid
+
+            # 3) TODAS as aulas de uma vez -> aulas por módulo -> aulas por instrumento
+            lessons = _fetch_all_rows('lessons', 'id,module_id', order='id')
+            lessons_per_inst: dict[str, int] = {}
+            for l in lessons:
+                iid = inst_of_module.get(l.get('module_id'))
+                if iid:
+                    lessons_per_inst[iid] = lessons_per_inst.get(iid, 0) + 1
+
+            # Monta a lista garantindo os 6 fixos (mesmo que ainda não existam no banco)
+            fixed_ids: dict[str, dict[str, Any]] = {}
+            for r in rows:
+                fixed_ids[r.get('name') or ''] = r
+            ordered: list[dict[str, Any]] = []
+            for nome, emoji in BIBLIOTECA_INSTRUMENTOS_FIXOS:
+                hit = fixed_ids.get(nome)
+                if hit:
+                    ordered.append({**hit, "emoji": emoji, "is_fixed": True})
+                else:
+                    ordered.append({"id": None, "name": nome, "emoji": emoji, "is_fixed": True, "missing": True})
+            fixed_set = {n for n, _ in BIBLIOTECA_INSTRUMENTOS_FIXOS}
+            for r in rows:
+                if (r.get('name') or '') not in fixed_set:
+                    ordered.append({**r, "emoji": "🎵", "is_fixed": False})
+
+            for inst in ordered:
+                iid = inst.get('id')
+                if not iid:
+                    inst["modules_count"] = 0
+                    inst["lessons_count"] = 0
+                    continue
+                inst["modules_count"] = modules_per_inst.get(iid, 0)
+                inst["lessons_count"] = lessons_per_inst.get(iid, 0)
+            return {"success": True, "instruments": ordered}
+
+        return await asyncio.to_thread(_work)
     except HTTPException:
         raise
     except Exception as e:
@@ -3136,44 +3159,48 @@ async def admin_library_list_instruments():
 
 @app.get("/admin/library/instrument/{instrument_id}/tree")
 async def admin_library_instrument_tree(instrument_id: str):
-    """Retorna toda a trilha de 1 instrumento: modules ordenados + lessons dentro (todos campos novos inclusos)."""
+    """Retorna toda a trilha de 1 instrumento: modules ordenados + lessons dentro (todos campos novos inclusos).
+    Roda fora do event loop para não travar o worker único."""
     try:
-        def _sel_mods(c: Client):
-            return (c.table('modules')
-                    .select('*')
-                    .eq('instrument_id', instrument_id)
-                    .order('order')
-                    .execute())
-        try:
-            m_result = execute_supabase_with_retry(_sel_mods, operation_label=f"lib-tree:modules({instrument_id[:8]}..)")
-        except Exception:
-            m_result = supabase_admin.table('modules').select('*').eq('instrument_id', instrument_id).order('order').execute()
-        modules = list(m_result.data or [])
+        def _work():
+            def _sel_mods(c: Client):
+                return (c.table('modules')
+                        .select('*')
+                        .eq('instrument_id', instrument_id)
+                        .order('order')
+                        .execute())
+            try:
+                m_result = execute_supabase_with_retry(_sel_mods, operation_label=f"lib-tree:modules({instrument_id[:8]}..)")
+            except Exception:
+                m_result = supabase_admin.table('modules').select('*').eq('instrument_id', instrument_id).order('order').execute()
+            modules = list(m_result.data or [])
 
-        module_ids = [m['id'] for m in modules]
-        lessons_by_module: dict[str, list[Any]] = {m['id']: [] for m in modules}
-        if module_ids:
-            for chunk_start in range(0, len(module_ids), 120):
-                chunk = module_ids[chunk_start:chunk_start + 120]
-                def _sel_l(c: Client, ch=chunk):
-                    return (c.table('lessons')
-                            .select('*')
-                            .in_('module_id', ch)
-                            .order('module_id')
-                            .order('order')
-                            .execute())
-                try:
-                    l_res = execute_supabase_with_retry(_sel_l, operation_label=f"lib-tree:lessons-chunk({chunk_start})")
-                except Exception:
-                    l_res = supabase_admin.table('lessons').select('*').in_('module_id', chunk).order('module_id').order('order').execute()
-                for row in (l_res.data or []):
-                    mid = row.get('module_id')
-                    if mid in lessons_by_module:
-                        lessons_by_module[mid].append(row)
+            module_ids = [m['id'] for m in modules]
+            lessons_by_module: dict[str, list[Any]] = {m['id']: [] for m in modules}
+            if module_ids:
+                for chunk_start in range(0, len(module_ids), 120):
+                    chunk = module_ids[chunk_start:chunk_start + 120]
+                    def _sel_l(c: Client, ch=chunk):
+                        return (c.table('lessons')
+                                .select('*')
+                                .in_('module_id', ch)
+                                .order('module_id')
+                                .order('order')
+                                .execute())
+                    try:
+                        l_res = execute_supabase_with_retry(_sel_l, operation_label=f"lib-tree:lessons-chunk({chunk_start})")
+                    except Exception:
+                        l_res = supabase_admin.table('lessons').select('*').in_('module_id', chunk).order('module_id').order('order').execute()
+                    for row in (l_res.data or []):
+                        mid = row.get('module_id')
+                        if mid in lessons_by_module:
+                            lessons_by_module[mid].append(row)
 
-        for m in modules:
-            m['lessons'] = lessons_by_module.get(m.get('id'), [])
-        return {"success": True, "modules": modules}
+            for m in modules:
+                m['lessons'] = lessons_by_module.get(m.get('id'), [])
+            return {"success": True, "modules": modules}
+
+        return await asyncio.to_thread(_work)
     except HTTPException:
         raise
     except Exception as e:
@@ -3182,7 +3209,7 @@ async def admin_library_instrument_tree(instrument_id: str):
 
 
 @app.patch("/admin/library/modules/{module_id}")
-async def admin_library_update_module(module_id: str, data: ModuleUpdate):
+def admin_library_update_module(module_id: str, data: ModuleUpdate):
     """Atualiza qualquer campo de módulo (inclui campos novos da biblioteca). Fallback coluna faltante retorna o que atualizou."""
     try:
         # Primeiro consulta o módulo para garantir que existe
@@ -3233,7 +3260,7 @@ async def admin_library_update_module(module_id: str, data: ModuleUpdate):
 
 
 @app.patch("/admin/library/lessons/{lesson_id}")
-async def admin_library_update_lesson(lesson_id: str, data: LessonLibraryUpdate):
+def admin_library_update_lesson(lesson_id: str, data: LessonLibraryUpdate):
     """Atualiza campos da lesson (inclui todos campos novos da biblioteca PDF, backing track etc).
     Safe: se coluna nova não existir (migration não aplicada) — continua com campos legado."""
     try:
@@ -3593,7 +3620,7 @@ async def admin_library_upload_material(
 
 
 @app.delete("/admin/library/material")
-async def admin_library_delete_material(
+def admin_library_delete_material(
     r2_key: Optional[str] = None,
     url: Optional[str] = None,
     lesson_id: Optional[str] = None,
@@ -4501,7 +4528,7 @@ _STUDENT_MUSIC_PROFILE_DEFAULTS: dict[str, Any] = {
 
 
 @app.get("/admin/students/{student_id}/music-profile")
-async def admin_student_get_music_profile(student_id: str):
+def admin_student_get_music_profile(student_id: str):
     """Retorna o Perfil Musical do aluno, ou defaults vazios se ainda nao existir."""
     try:
         res = execute_supabase_with_retry(
@@ -5348,7 +5375,7 @@ def _fetch_legacy_course_videos(course_id: str) -> list[dict]:
 
 
 @app.get("/course-videos")
-async def list_course_videos(
+def list_course_videos(
     teacher_id: Optional[str] = None,
     student_id: Optional[str] = None,
     course_id: Optional[str] = None,
@@ -5535,7 +5562,7 @@ async def remove_lesson_video(payload: RemoveLessonVideoRequest):
 
 
 @app.post("/course-videos/import-legacy")
-async def import_legacy_course_video(lesson_id: str, teacher_id: str, course_id: str):
+def import_legacy_course_video(lesson_id: str, teacher_id: str, course_id: str):
     """Cria uma cópia independente de um vídeo legado para Meus Cursos.
 
     Mantém lesson_id apenas para deduplicar o legado na leitura. Excluir a cópia remove
@@ -5584,7 +5611,7 @@ async def import_legacy_course_video(lesson_id: str, teacher_id: str, course_id:
 # =====================================================================
 
 @app.post("/modules/reorder")
-async def reorder_modules(req: ReorderModulesRequest):
+def reorder_modules(req: ReorderModulesRequest):
     """Reordena N módulos de um instrumento de 1 vez. Recebe lista de ids orderada (0 = primeira posição)."""
     if not req.instrument_id or not req.module_ids:
         raise HTTPException(status_code=400, detail="instrument_id e module_ids são obrigatórios")
@@ -5636,7 +5663,7 @@ async def reorder_modules(req: ReorderModulesRequest):
 
 
 @app.post("/lessons/reorder")
-async def reorder_lessons(req: ReorderLessonsRequest):
+def reorder_lessons(req: ReorderLessonsRequest):
     """Reordena N aulas dentro de um módulo de 1 vez. Lista de ids = ordem desejada."""
     if not req.module_id or not req.lesson_ids:
         raise HTTPException(status_code=400, detail="module_id e lesson_ids são obrigatórios")
@@ -5763,7 +5790,7 @@ async def move_lesson_between_modules(req: MoveLessonRequest):
 # Módulos PRÓPRIOS de Meus Cursos. NÃO compartilham com Biblioteca Guiada (modules/lessons).
 
 @app.get("/course-modules")
-async def list_course_modules(course_id: Optional[str] = None):
+def list_course_modules(course_id: Optional[str] = None):
     if not course_id:
         return {"success": True, "data": []}
     try:
@@ -5857,7 +5884,7 @@ async def create_course_module(payload: CourseModuleCreate):
 
 
 @app.put("/course-modules/{cm_id}")
-async def update_course_module(cm_id: str, payload: CourseModuleUpdate):
+def update_course_module(cm_id: str, payload: CourseModuleUpdate):
     data = {}
     if payload.title is not None:
         v = str(payload.title).strip()
@@ -5882,7 +5909,7 @@ async def update_course_module(cm_id: str, payload: CourseModuleUpdate):
 
 
 @app.delete("/course-modules/{cm_id}")
-async def delete_course_module(cm_id: str):
+def delete_course_module(cm_id: str):
     try:
         def _del(c: Client):
             return c.table("course_modules").delete().eq("id", cm_id).execute()
@@ -5899,7 +5926,7 @@ async def delete_course_module(cm_id: str):
 # Podem (opcionalmente) apontar para uma aula da Biblioteca Guiada via library_lesson_id.
 
 @app.get("/course-lessons")
-async def list_course_lessons(course_id: Optional[str] = None, module_id: Optional[str] = None):
+def list_course_lessons(course_id: Optional[str] = None, module_id: Optional[str] = None):
     if not course_id and not module_id:
         return {"success": True, "data": []}
     try:
@@ -5967,7 +5994,7 @@ async def create_course_lesson(payload: CourseLessonCreate):
 
 
 @app.put("/course-lessons/{cl_id}")
-async def update_course_lesson(cl_id: str, payload: CourseLessonUpdate):
+def update_course_lesson(cl_id: str, payload: CourseLessonUpdate):
     data = {}
     if payload.title is not None:
         v = str(payload.title).strip()
@@ -5996,7 +6023,7 @@ async def update_course_lesson(cl_id: str, payload: CourseLessonUpdate):
 
 
 @app.delete("/course-lessons/{cl_id}")
-async def delete_course_lesson(cl_id: str):
+def delete_course_lesson(cl_id: str):
     """Apaga APENAS a aula PRÓPRIA do curso. NUNCA toca em lessons (Biblioteca Guiada)."""
     try:
         def _del(c: Client):
@@ -6010,7 +6037,7 @@ async def delete_course_lesson(cl_id: str):
 
 
 @app.get("/course-videos/access")
-async def list_course_video_access(
+def list_course_video_access(
     student_id: Optional[str] = None,
     course_id: Optional[str] = None,
 ):
@@ -6049,7 +6076,7 @@ async def list_course_video_access(
 
 
 @app.post("/course-videos/release")
-async def release_course_videos(payload: CourseVideoReleaseRequest):
+def release_course_videos(payload: CourseVideoReleaseRequest):
     """Libera/bloqueia 1+ vídeos de Meus Cursos para UM aluno (upsert em lote).
 
     Body: { student_id, items: [{ course_video_id, is_released }] }
@@ -6099,7 +6126,7 @@ class CourseExerciseStatusRequest(BaseModel):
 
 
 @app.post("/course-exercises/status")
-async def set_course_exercise_status(payload: CourseExerciseStatusRequest):
+def set_course_exercise_status(payload: CourseExerciseStatusRequest):
     """Aprova/Reprova (ou reabre) E/OU salva o feedback de UM exercício do aluno.
 
     Body: { student_id, exercise_id | course_lesson_id | lesson_id, status?, feedback? }
@@ -6151,7 +6178,7 @@ async def set_course_exercise_status(payload: CourseExerciseStatusRequest):
 
 
 @app.get("/students/{student_id}/history")
-async def get_student_history(student_id: str):
+def get_student_history(student_id: str):
     """Linha do tempo de envios/aprovações do aluno (exercícios + status + feedback + datas).
 
     Usado pelo professor (qualquer aluno) e pelo próprio aluno (só o seu id).

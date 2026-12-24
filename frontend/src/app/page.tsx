@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import { supabase } from "@/lib/supabase";
+import { healDeadSessionIfNeeded } from "@/lib/api";
 import MobileLayout from "@/components/MobileLayout";
 import ChatScreen from "@/components/ChatScreen";
 import LessonsScreen from "@/components/LessonsScreen";
@@ -122,6 +123,10 @@ export default function Home() {
       setSession(session);
       doFullLoad(session);
     });
+
+    // Auto-limpeza: se a sessao guardada estiver morta (refresh token invalido),
+    // apaga os tokens locais uma vez para o erro nao repetir a cada abertura.
+    healDeadSessionIfNeeded().catch(() => {});
 
     const {
       data: { subscription },

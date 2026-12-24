@@ -45,16 +45,129 @@ function _ensureAuthListener(): void {
   }
 }
 
-export async function getApiBearerToken(): Promise<string | null> {
-  _ensureAuthListener();
-  if (_cachedToken) return _cachedToken;
+/**
+ * Verifica se o JWT ja expirou (ou esta perto de expirar) lendo o campo `exp`.
+ * Sem isso, o app manda um token vencido, recebe 401 na hora e a tela fica vazia
+ * ate o usuario fechar e reabrir o app.
+ */
+function _isTokenExpired(token: string, skewSeconds = 30): boolean {
   try {
-    const { data } = await supabase.auth.getSession();
+    const part = token.split('.')[1];
+    if (!part) return false;
+    const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const payload = JSON.parse(atob(padded));
+    const exp = typeof payload?.exp === 'number' ? payload.exp : null;
+    if (!exp) return false;
+    return exp * 1000 <= Date.now() + skewSeconds * 1000;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Detecta o erro especifico de refresh token invalido/morto.
+ * Importante: NAO casa com erro de rede (ex.: "Failed to fetch"), para nunca
+ * deslogar o usuario por causa de uma oscilacao de internet.
+ */
+function _isInvalidRefreshTokenError(err: unknown): boolean {
+  if (!err) return false;
+  const e = err as { message?: string; code?: string };
+  const blob = `${e.message ?? ''} ${e.code ?? ''}`.toLowerCase();
+  return (
+    blob.includes('invalid refresh token') ||
+    blob.includes('refresh token not found') ||
+    blob.includes('refresh_token_not_found') ||
+    blob.includes('invalid_grant')
+  );
+}
+
+let _clearingDeadSession = false;
+/**
+ * Limpa os tokens locais quando a sessao esta morta (refresh token invalido).
+ * Roda no maximo uma vez por vez e usa `scope: 'local'` (sem ida ao servidor).
+ */
+async function _clearDeadSession(): Promise<void> {
+  if (_clearingDeadSession) return;
+  _clearingDeadSession = true;
+  try {
+    _cachedToken = null;
+    await supabase.auth.signOut({ scope: 'local' });
+    console.warn('[api] Sessao invalida detectada — tokens locais limpos. Faca login novamente.');
+  } catch (e) {
+    console.warn('[api] Falha ao limpar sessao invalida:', e);
+  } finally {
+    _clearingDeadSession = false;
+  }
+}
+
+export async function getApiBearerToken(opts: { forceRefresh?: boolean } = {}): Promise<string | null> {
+  _ensureAuthListener();
+  // So usa o cache se ele ainda for valido. Token expirado e descartado.
+  if (!opts.forceRefresh && _cachedToken && !_isTokenExpired(_cachedToken)) {
+    return _cachedToken;
+  }
+  try {
+    if (opts.forceRefresh) {
+      try {
+        const { data, error } = await supabase.auth.refreshSession();
+        if (error) {
+          // Refresh token morto -> limpa os tokens locais e para de insistir.
+          if (_isInvalidRefreshTokenError(error)) {
+            await _clearDeadSession();
+            return null;
+          }
+        } else if (data?.session?.access_token) {
+          _cachedToken = data.session.access_token;
+          return _cachedToken;
+        }
+      } catch (e) {
+        // Token morto -> limpa. Erro de rede/transiente -> cai no getSession abaixo.
+        if (_isInvalidRefreshTokenError(e)) {
+          await _clearDeadSession();
+          return null;
+        }
+      }
+    }
+    const { data, error } = await supabase.auth.getSession();
+    if (error && _isInvalidRefreshTokenError(error)) {
+      await _clearDeadSession();
+      return null;
+    }
     _cachedToken = data?.session?.access_token ?? null;
     return _cachedToken;
   } catch (e) {
+    if (_isInvalidRefreshTokenError(e)) {
+      await _clearDeadSession();
+      return null;
+    }
     console.warn('[api] getSession failed:', e);
     return null;
+  }
+}
+
+/**
+ * Auto-limpeza de sessao morta para rodar na abertura do app: se a sessao guardada
+ * tem refresh token invalido, apaga os tokens locais UMA vez (o erro
+ * "Invalid Refresh Token" deixa de reaparecer a cada carregamento).
+ * Sessao valida -> nao faz nada. Erro de rede -> nao desloga ninguem.
+ */
+export async function healDeadSessionIfNeeded(): Promise<void> {
+  _ensureAuthListener();
+  try {
+    const { data, error } = await supabase.auth.getSession();
+    if (error && _isInvalidRefreshTokenError(error)) {
+      await _clearDeadSession();
+      return;
+    }
+    const token = data?.session?.access_token;
+    if (!token || !_isTokenExpired(token)) return; // sessao valida, nada a fazer
+    const { error: refreshError } = await supabase.auth.refreshSession();
+    if (refreshError && _isInvalidRefreshTokenError(refreshError)) {
+      await _clearDeadSession();
+    }
+  } catch (e) {
+    if (_isInvalidRefreshTokenError(e)) await _clearDeadSession();
   }
 }
 
@@ -120,8 +233,10 @@ export async function apiFetch(
   const headers = new Headers(init.headers || {});
   let processedBody: BodyInit | null | undefined = init.body as BodyInit | null | undefined;
 
+  let bearerTokenUsed: string | null = null;
   if (bearer) {
     const token = await getApiBearerToken();
+    bearerTokenUsed = token;
     if (token && !headers.has('Authorization')) {
       headers.set('Authorization', `Bearer ${token}`);
     }
@@ -152,14 +267,28 @@ export async function apiFetch(
       }
     }
   }
+  const buildInit = (): RequestInit => ({
+    credentials: 'include',
+    ...init,
+    headers,
+    body: processedBody,
+  });
+  // Streams so podem ser lidos 1 vez; FormData/Blob/ArrayBuffer/texto podem ser reenviados.
+  const canRetryBody =
+    processedBody === undefined ||
+    processedBody === null ||
+    typeof (processedBody as { getReader?: unknown }).getReader !== 'function';
   try {
-    const fetchInit: RequestInit = {
-      credentials: 'include',
-      ...init,
-      headers,
-      body: processedBody,
-    };
-    const response = await fetch(url, fetchInit);
+    let response = await fetch(url, buildInit());
+    // 401 normalmente e token vencido preso no cache: renova a sessao e repete 1 vez,
+    // sem o usuario precisar fechar e reabrir o app.
+    if (response.status === 401 && bearer && canRetryBody) {
+      const fresh = await getApiBearerToken({ forceRefresh: true });
+      if (fresh && fresh !== bearerTokenUsed) {
+        headers.set('Authorization', `Bearer ${fresh}`);
+        response = await fetch(url, buildInit());
+      }
+    }
     if (throwOnError && !response.ok) {
       const detail = await extractDetailText(response);
       throw new Error(formatApiError({ prefix, response, detailFallback: detail, url }));
