@@ -186,21 +186,101 @@ const INSTRUMENTOS_FIXOS = [
   { name: "Ukulele", emoji: "🎵" },
 ];
 
+/**
+ * Menu flutuante renderizado num portal no <body>.
+ * O painel da Trilha tem header com `backdrop-blur` e a coluna usa
+ * `lg:overflow-hidden` — isso cria stacking/clipping context e fazia o menu
+ * dos 3 pontinhos aparecer ATRÁS da lista/abas, ilegível. Com `position: fixed`
+ * via portal o menu sempre fica por cima e legível em qualquer tamanho de tela.
+ */
+function FloatingMenu({
+  anchorEl,
+  onClose,
+  width = 240,
+  children,
+}: {
+  anchorEl: HTMLElement | null;
+  onClose: () => void;
+  width?: number;
+  children: React.ReactNode;
+}) {
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+
+  useEffect(() => {
+    if (!anchorEl) return;
+    const place = () => {
+      const r = anchorEl.getBoundingClientRect();
+      const margin = 8;
+      const w = Math.max(width, 200);
+      let left = r.right - w;
+      if (left < margin) left = margin;
+      if (left + w > window.innerWidth - margin) left = window.innerWidth - margin - w;
+      let top = r.bottom + 6;
+      const h = boxRef.current?.offsetHeight ?? 320;
+      if (top + h > window.innerHeight - margin) {
+        top = Math.max(margin, r.top - 6 - h);
+      }
+      setPos({ top, left });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [anchorEl, width]);
+
+  // Fecha ao clicar fora (fora do menu e fora do botão-âncora) ou com Esc.
+  useEffect(() => {
+    const h = (e: MouseEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (boxRef.current && t && boxRef.current.contains(t)) return;
+      if (anchorEl && t && anchorEl.contains(t)) return;
+      onClose();
+    };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("mousedown", h);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("mousedown", h);
+      window.removeEventListener("keydown", esc);
+    };
+  }, [onClose, anchorEl]);
+
+  if (!anchorEl) return null;
+
+  return createPortal(
+    <div
+      ref={boxRef}
+      data-floating-menu
+      className="fixed z-[300] rounded-xl border border-white/10 bg-[#111111] shadow-2xl p-1.5 space-y-0.5"
+      style={{ top: pos?.top ?? 0, left: pos?.left ?? 0, width, visibility: pos ? "visible" : "hidden" }}
+    >
+      {children}
+    </div>,
+    document.body
+  );
+}
+
 function ModuleMenuDropdown({
   mod,
   idxMod,
   modulesTotal,
   onClose,
   onMoveToPosition,
+  anchorEl,
 }: {
   mod: ModuleRow;
   idxMod: number;
   modulesTotal: number;
   onClose: () => void;
   onMoveToPosition: (modId: string, newIdx: number) => void;
+  anchorEl: HTMLElement | null;
 }) {
   return (
-    <div className="absolute right-0 top-full mt-1 z-50 min-w-[200px] rounded-xl border border-white/10 bg-[#111111] shadow-2xl p-1.5 space-y-0.5">
+    <FloatingMenu anchorEl={anchorEl} onClose={onClose}>
       <div className="flex items-center justify-between px-2 py-1 mb-1">
         <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Mover módulo</div>
         <button
@@ -247,7 +327,7 @@ function ModuleMenuDropdown({
           );
         })}
       </div>
-    </div>
+    </FloatingMenu>
   );
 }
 
@@ -262,6 +342,7 @@ function LessonMenuDropdown({
   onMoveDown,
   onMoveToPosition,
   onMoveToModule,
+  anchorEl,
 }: {
   lesson: LessonRow;
   moduleId: string;
@@ -273,10 +354,11 @@ function LessonMenuDropdown({
   onMoveDown: (lid: string) => void;
   onMoveToPosition: (lid: string, pos1Based: number) => void;
   onMoveToModule: (lid: string, targetModId: string) => void;
+  anchorEl: HTMLElement | null;
 }) {
   const otherModules = allModules.filter((m) => m.id !== moduleId);
   return (
-    <div className="absolute right-0 top-full mt-1 z-50 min-w-[200px] rounded-xl border border-white/10 bg-[#111111] shadow-2xl p-1.5 space-y-0.5">
+    <FloatingMenu anchorEl={anchorEl} onClose={onClose}>
       <div className="flex items-center justify-between px-2 py-1 mb-1">
         <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Mover aula</div>
         <button
@@ -347,7 +429,7 @@ function LessonMenuDropdown({
           </div>
         </>
       )}
-    </div>
+    </FloatingMenu>
   );
 }
 
@@ -399,6 +481,7 @@ function SortableModuleCard(props: SortableModuleCardProps) {
     transition: sortable.transition,
   };
   const menuOpen = menuOpenItemId === `menu:module:${mod.id}`;
+  const menuBtnRef = useRef<HTMLButtonElement | null>(null);
   return (
     <div
       ref={(node) => { (sortable.setNodeRef as any)(node); (droppable.setNodeRef as any)(node); }}
@@ -446,6 +529,7 @@ function SortableModuleCard(props: SortableModuleCardProps) {
         <div className="flex items-center gap-1">
           <div className="relative">
             <button
+              ref={menuBtnRef}
               type="button"
               title="Mover módulo"
               aria-label="Mover módulo"
@@ -462,6 +546,7 @@ function SortableModuleCard(props: SortableModuleCardProps) {
                 mod={mod}
                 idxMod={idxMod}
                 modulesTotal={modulesTotal}
+                anchorEl={menuBtnRef.current}
                 onClose={() => setMenuOpenItemId(null)}
                 onMoveToPosition={onMoveModuleToPosition}
               />
@@ -558,6 +643,7 @@ function SortableLessonCard(props: SortableLessonCardProps) {
   };
   const isSel = selectedType === "lesson" && selectedLessonId === lesson.id;
   const menuOpen = menuOpenItemId === `menu:lesson:${lesson.id}`;
+  const menuBtnRef = useRef<HTMLButtonElement | null>(null);
   const selectLessonLocal = () => {
     void selectedModuleId;
   };
@@ -615,6 +701,7 @@ function SortableLessonCard(props: SortableLessonCardProps) {
         </div>
         <div className="relative shrink-0">
           <button
+            ref={menuBtnRef}
             type="button"
             title="Mover aula"
             aria-label="Mover aula"
@@ -633,6 +720,7 @@ function SortableLessonCard(props: SortableLessonCardProps) {
               idxLess={idxLess}
               lessonsTotal={lessonsTotal}
               allModules={allModules}
+              anchorEl={menuBtnRef.current}
               onClose={() => setMenuOpenItemId(null)}
               onMoveUp={onMoveUp}
               onMoveDown={onMoveDown}
@@ -683,6 +771,10 @@ export default function BibliotecaAulas() {
   useEffect(() => {
     if (!menuOpenItemId) return;
     const h = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      // O menu dos 3 pontinhos é renderizado num portal no <body> (fora do menuRef),
+      // então ignoramos cliques dentro dele para não fechar antes da ação rodar.
+      if (target && typeof target.closest === "function" && target.closest("[data-floating-menu]")) return;
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuOpenItemId(null);
       }
