@@ -785,7 +785,7 @@ export default function EnvioScreen({ studentId }: { studentId: string }) {
       </div>
 
       {/* Accordions de Módulos */}
-      <div className="flex-1 overflow-y-auto px-4 py-6 space-y-4 pb-24">
+      <div className="flex-1 overflow-y-auto px-4 py-6 space-y-4 pb-[calc(6rem+env(safe-area-inset-bottom))]">
         {modules.map((module) => (
           <div key={module.id} className="rounded-[1.25rem] overflow-hidden bg-zinc-900/30 border border-white/5">
             {/* Header do Módulo */}
@@ -811,7 +811,7 @@ export default function EnvioScreen({ studentId }: { studentId: string }) {
               <div className="p-2 space-y-2">
                 {module.lessons.map((lesson) => (
                   <div key={lesson.id} className={cn("rounded-xl border transition-colors", getLessonRowStyles(lesson.status))}>
-                    <div className="flex items-center justify-between p-3">
+                    <div className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between sm:gap-0">
                     <div className="flex items-center gap-3 min-w-0">
                       {lesson.status === 'locked' ? (
                         <Lock className="w-4 h-4 text-[#ef4444] flex-shrink-0" />
@@ -866,7 +866,7 @@ export default function EnvioScreen({ studentId }: { studentId: string }) {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3 flex-shrink-0">
+                    <div className="flex flex-wrap items-center justify-end gap-2 flex-shrink-0 sm:gap-3">
                       {lesson.status === 'approved' && (lesson.exercise_video_url ? (
                         <div className="flex items-center gap-2">
                           <CheckCircle2 className="w-5 h-5 text-[#3b82f6]" />
@@ -991,7 +991,7 @@ export default function EnvioScreen({ studentId }: { studentId: string }) {
       </div>
 
       {/* Rodapé Fixo */}
-      <div className="absolute bottom-0 left-0 right-0 h-16 bg-zinc-900/90 backdrop-blur-md border-t border-white/5 flex items-center justify-between px-6 z-20">
+      <div className="absolute bottom-0 left-0 right-0 h-[calc(4rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] bg-zinc-900/90 backdrop-blur-md border-t border-white/5 flex items-center justify-between px-6 z-20">
         <div className="flex items-center gap-2">
           <div className="w-1.5 h-1.5 bg-[#22c55e] rounded-full animate-pulse" />
           <span className="text-[0.8125rem] font-bold text-zinc-400">

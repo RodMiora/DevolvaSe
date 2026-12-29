@@ -308,7 +308,7 @@ export default function ChatScreen({ userId, receiverId }: { userId: string, rec
             src={url}
             controls
             preload="metadata"
-            className="w-64 max-w-[240px] max-h-48 rounded-lg bg-black/30 mt-1 border border-white/5 object-contain h-auto"
+            className="w-full max-w-[240px] max-h-48 rounded-lg bg-black/30 mt-1 border border-white/5 object-contain h-auto"
             playsInline
           />
         ))}
@@ -382,7 +382,7 @@ export default function ChatScreen({ userId, receiverId }: { userId: string, rec
       </div>
 
       {/* Input Area */}
-      <div className="px-4 pb-8 pt-2 bg-black w-full relative">
+      <div className="px-4 pb-[calc(2rem+env(safe-area-inset-bottom))] pt-2 bg-black w-full relative">
         <div className="flex items-center gap-3">
           {/* Main Input Field */}
           <div className="flex-1 flex items-center gap-2 bg-zinc-900 border border-white/5 rounded-full px-4 py-2.5 shadow-inner group focus-within:border-[#22c55e]/50 transition-all">

@@ -806,7 +806,7 @@ export default function LessonsScreen({
 
       {/* Scrollable Content - Cards com miniaturas individuais e bordas coloridas por status */}
       <div
-        className="flex-1 overflow-y-auto px-4 pt-4 pb-32 w-full min-h-0"
+        className="flex-1 overflow-y-auto px-4 pt-4 pb-[calc(8rem+env(safe-area-inset-bottom))] w-full min-h-0"
         style={{ WebkitOverflowScrolling: "touch" }}
       >
         <div className="flex items-center justify-between mb-4">
@@ -1005,7 +1005,7 @@ export default function LessonsScreen({
       </div>
 
       {/* Floating Action Buttons (Footer) - Tab navigation */}
-      <div className="absolute bottom-0 left-0 right-0 px-4 flex gap-3 bg-gradient-to-t from-black via-black/95 to-transparent pt-12 pb-6 z-20">
+      <div className="absolute bottom-0 left-0 right-0 px-4 flex gap-3 bg-gradient-to-t from-black via-black/95 to-transparent pt-12 pb-[calc(1.5rem+env(safe-area-inset-bottom))] z-20">
         <button
           onClick={() => navigateToTab?.("chat")}
           className="flex-1 flex items-center justify-center gap-2 py-3.5 rounded-full border border-white/10 text-zinc-300 font-bold text-[0.875rem] bg-zinc-900/60 backdrop-blur-sm hover:bg-zinc-800/80 hover:text-white transition-all active:scale-95"

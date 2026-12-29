@@ -17,8 +17,9 @@ export const viewport: Viewport = {
   themeColor: "#000000",
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
+  // viewport-fit=cover + safe-area: sem isso o conteúdo fica sob o notch/barra de gestos no iPhone.
+  viewportFit: "cover",
+  // Zoom liberado: ajuda muito a ler cifras/tablaturas (PDF) no celular.
 };
 
 export const metadata: Metadata = {

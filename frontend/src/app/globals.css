@@ -32,6 +32,15 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* Mobile: evita qualquer scroll horizontal acidental.
+   Usamos `clip` (e nao `hidden`) porque nao cria um "scroll container",
+   entao nao quebra elementos `position: sticky` (ex.: coluna da Trilha). */
+html,
+body {
+  overflow-x: clip;
+  max-width: 100%;
+}
+
 .vu-gradient-bg {
   background: var(--vu-gradient);
 }

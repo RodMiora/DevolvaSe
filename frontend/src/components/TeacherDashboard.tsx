@@ -4168,7 +4168,7 @@ export default function TeacherDashboard() {
                               }}
                               className={cn(
                                 "absolute p-1 rounded-md transition-all hover:bg-white/10 opacity-100 md:opacity-0 md:group-hover:opacity-100 bg-black/40 md:bg-transparent",
-                                isMe ? "left-1 top-1 md:-left-8 md:top-2" : "right-1 top-1 md:-right-8 md:top-2"
+                                isMe ? "-left-6 top-1 md:-left-8 md:top-2" : "-right-6 top-1 md:-right-8 md:top-2"
                               )}
                               title="Opções"
                             >

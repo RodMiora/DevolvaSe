@@ -20,6 +20,8 @@ import {
   ExternalLink,
   FileText,
   Video,
+  Minus,
+  Plus,
 } from "lucide-react";
 
 // ============================================================
@@ -111,6 +113,8 @@ export function MediaPlayerProvider({ children }: { children: React.ReactNode })
 
   const [video, setVideo] = useState<VideoTrack | null>(null);
   const [pdf, setPdf] = useState<PdfDoc | null>(null);
+  // Zoom do PDF (mobile não tem "fit width" confiável → permitimos ampliar/reduzir).
+  const [pdfZoom, setPdfZoom] = useState(1);
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
@@ -305,7 +309,10 @@ export function MediaPlayerProvider({ children }: { children: React.ReactNode })
       currentAudio: audio,
       playVideo,
       closeVideo,
-      openPdf: (d) => setPdf(d),
+      openPdf: (d) => {
+        setPdfZoom(1);
+        setPdf(d);
+      },
       closePdf: () => setPdf(null),
     }),
     [playAudio, stopAudio, audio, playVideo, closeVideo]
@@ -328,37 +335,63 @@ export function MediaPlayerProvider({ children }: { children: React.ReactNode })
           className="hidden"
         />
 
-        {/* Overlay do PDF — o áudio continua tocando (o <audio> vive fora daqui). */}
+        {/* Overlay do PDF — tela cheia de verdade (sem padding/borda) para caber inteiro no celular.
+            O áudio continua tocando (o <audio> vive fora daqui). */}
         {pdf && (
-          <div className="fixed inset-0 z-[200] bg-black/90 backdrop-blur-sm flex flex-col p-2 md:p-6">
-            <div className="flex items-center gap-2 mb-2">
+          <div className="fixed inset-0 z-[200] bg-black flex flex-col">
+            <div className="flex items-center gap-1.5 px-2 py-2 pt-[calc(0.5rem+env(safe-area-inset-top))] bg-[#0d0d0d] border-b border-white/10 shrink-0">
               <FileText className="w-5 h-5 text-blue-400 shrink-0" />
-              <div className="flex-1 min-w-0 truncate text-white text-sm font-bold">
+              <div className="flex-1 min-w-0 truncate text-white text-[13px] font-bold">
                 {pdf.name || "Cifra / Tablatura"}
               </div>
+              <button
+                onClick={() => setPdfZoom((z) => Math.max(0.5, Math.round((z - 0.25) * 100) / 100))}
+                aria-label="Reduzir PDF"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-lg bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white transition shrink-0"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setPdfZoom((z) => Math.min(3, Math.round((z + 0.25) * 100) / 100))}
+                aria-label="Ampliar PDF"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-lg bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white transition shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
               <a
                 href={pdf.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-blue-500/15 border border-blue-500/30 text-[11px] font-bold text-blue-300 hover:bg-blue-500/25 transition whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-blue-500/15 border border-blue-500/30 text-[11px] font-bold text-blue-300 hover:bg-blue-500/25 transition whitespace-nowrap shrink-0"
               >
                 <ExternalLink className="w-3.5 h-3.5" /> Nova aba
               </a>
               <button
                 onClick={() => setPdf(null)}
                 aria-label="Fechar PDF"
-                className="w-10 h-10 inline-flex items-center justify-center rounded-lg bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white transition shrink-0"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-lg bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white transition shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <iframe
-              src={pdf.url + "#toolbar=1&view=FitH"}
-              className="flex-1 w-full rounded-xl bg-white border border-white/10"
-              title="Pré-visualização do PDF"
-            />
-            <div className="text-[10.5px] text-zinc-500 mt-1.5 text-center">
-              Se o PDF não aparecer (comum no iPhone), toque em &quot;Nova aba&quot;.
+            <div
+              className="flex-1 overflow-auto bg-zinc-950"
+              style={{ WebkitOverflowScrolling: "touch" as any }}
+            >
+              <iframe
+                src={pdf.url + "#view=FitH"}
+                title="Pré-visualização do PDF"
+                className="bg-white border-0 block"
+                style={{
+                  width: `${Math.round(pdfZoom * 100)}%`,
+                  height: `${Math.round(pdfZoom * 100)}%`,
+                  minWidth: "100%",
+                  minHeight: "100%",
+                }}
+              />
+            </div>
+            <div className="text-[10.5px] text-zinc-500 py-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] text-center bg-[#0d0d0d] shrink-0">
+              Se o PDF não aparecer (comum no iPhone), toque em &quot;Nova aba&quot;. Use − / + para dar zoom.
             </div>
           </div>
         )}

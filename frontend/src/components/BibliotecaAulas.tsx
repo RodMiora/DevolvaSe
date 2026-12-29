@@ -906,12 +906,22 @@ export default function BibliotecaAulas() {
 
   const activeInstrument = instruments.find((i) => i.id === selectedInstId) || null;
 
+  // Títulos para o breadcrumb do mobile ("Módulo › Aula") — o usuário nunca perde a referência.
+  const selectedModuleRow = modules.find((m) => m.id === selectedModuleId) || null;
+  const selectedLessonRow = selectedModuleRow
+    ? (selectedModuleRow.lessons || []).find((l) => l.id === selectedLessonId) || null
+    : null;
+
   // Botão voltar no mobile: limpa seleção para voltar a ver a árvore
   useEffect(() => {
     (window as any).__bibClearSelection = () => {
       setSelectedType(null);
       setSelectedModuleId(null);
       setSelectedLessonId(null);
+      // Rola de volta até a trilha: sem isso o usuário fica "perdido" no detalhe no celular.
+      setTimeout(() => {
+        menuRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 60);
     };
     return () => {
       delete (window as any).__bibClearSelection;
@@ -1517,6 +1527,27 @@ export default function BibliotecaAulas() {
               "mt-0 lg:mt-0"
             )}
           >
+            {/* Barra fixa (mobile): "Voltar para trilha" + breadcrumb sempre visíveis.
+                Sem isso, ao ler uma aula longa e rolar, a referência se perde. */}
+            {selectedType && (
+              <div className="lg:hidden sticky top-0 z-20 flex items-center gap-2 px-3 py-2 border-b border-white/5 bg-[#0d0d0d]/95 backdrop-blur">
+                <button
+                  onClick={() => { (window as any).__bibClearSelection?.(); }}
+                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-zinc-800/90 text-xs font-bold text-zinc-200 hover:bg-zinc-700 hover:text-white active:scale-95 transition shrink-0"
+                >
+                  <ChevronLeft className="w-4 h-4" /> Trilha
+                </button>
+                <div className="min-w-0 flex-1 text-[12px] font-semibold text-zinc-400 truncate">
+                  {selectedModuleRow?.title || "Módulo"}
+                  {selectedType === "lesson" && (
+                    <>
+                      <span className="text-zinc-600 mx-1">›</span>
+                      <span className="text-white">{selectedLessonRow?.title || "Aula"}</span>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
             <div className="px-3 py-3 md:px-6 md:py-5 lg:pb-24 pb-32 w-full max-w-5xl mx-auto">
               {selectedType === "module" && selectedModuleId && (
                 <ModuleEditor
@@ -2613,14 +2644,22 @@ function LessonEditor({
                       key={`${l.url}-${i}`}
                       className="flex items-center gap-3 p-3 rounded-2xl border border-purple-500/20 bg-purple-500/[0.05] hover:bg-purple-500/[0.1] transition min-w-0"
                     >
-                      <div className="w-20 h-14 rounded-xl overflow-hidden bg-zinc-900 border border-white/10 shrink-0 flex items-center justify-center">
+                      <button
+                        type="button"
+                        onClick={() => player.playVideo({ url: l.url, title: l.title, provider: l.provider })}
+                        title="Tocar no app"
+                        className="relative w-20 h-14 rounded-xl overflow-hidden bg-zinc-900 border border-white/10 shrink-0 flex items-center justify-center active:scale-95 transition"
+                      >
                         {l.thumbnail ? (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img src={l.thumbnail} alt="" className="w-full h-full object-cover" loading="lazy" />
                         ) : (
                           <Link2 className="w-5 h-5 text-purple-400/70" />
                         )}
-                      </div>
+                        <span className="absolute inset-0 flex items-center justify-center bg-black/35">
+                          <Play className="w-4 h-4 text-white drop-shadow" />
+                        </span>
+                      </button>
                       <div className="flex-1 min-w-0">
                         <div className="text-sm font-bold text-white break-words">
                           {l.title || l.url}
