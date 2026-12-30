@@ -109,6 +109,7 @@ export function MediaPlayerProvider({ children }: { children: React.ReactNode })
   const [cur, setCur] = useState(0);
   const [dur, setDur] = useState(0);
   const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const [video, setVideo] = useState<VideoTrack | null>(null);
@@ -197,6 +198,20 @@ export function MediaPlayerProvider({ children }: { children: React.ReactNode })
     if (!el) return;
     el.muted = !el.muted;
     setMuted(el.muted);
+  }, []);
+
+  // Ajusta o volume do áudio (0 a 1). Se estava mudo e o usuário sobe o volume,
+  // desmutamos automaticamente.
+  const changeVolume = useCallback((v: number) => {
+    const clamped = Math.min(1, Math.max(0, v));
+    setVolume(clamped);
+    const el = audioRef.current;
+    if (!el) return;
+    el.volume = clamped;
+    if (clamped > 0 && el.muted) {
+      el.muted = false;
+      setMuted(false);
+    }
   }, []);
 
   const playVideo = useCallback(
@@ -463,67 +478,85 @@ export function MediaPlayerProvider({ children }: { children: React.ReactNode })
             <div
               ref={audioCardRef}
               style={{ transform: `translate(${audioOffset.dx}px, ${audioOffset.dy}px)`, willChange: "transform" }}
-              className="pointer-events-auto w-full rounded-2xl border border-white/10 bg-[#111111]/95 backdrop-blur shadow-2xl p-2.5 flex items-center gap-2.5"
+              className="pointer-events-auto w-full rounded-2xl border border-white/10 bg-[#111111]/95 backdrop-blur shadow-2xl p-2.5 flex flex-col gap-2"
             >
-              <div
-                onPointerDown={startAudioDrag}
-                onPointerMove={moveAudioDrag}
-                onPointerUp={endAudioDrag}
-                onPointerCancel={endAudioDrag}
-                style={{ touchAction: "none" }}
-                title="Arraste para mover"
-                className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#22c55e]/30 to-[#f97316]/30 flex items-center justify-center shrink-0 cursor-grab active:cursor-grabbing select-none"
-              >
-                <Music4 className={playing ? "w-5 h-5 text-[#22c55e] animate-pulse" : "w-5 h-5 text-[#22c55e]"} />
+              <div className="flex items-center gap-2.5">
+                <div
+                  onPointerDown={startAudioDrag}
+                  onPointerMove={moveAudioDrag}
+                  onPointerUp={endAudioDrag}
+                  onPointerCancel={endAudioDrag}
+                  style={{ touchAction: "none" }}
+                  title="Arraste para mover"
+                  className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#22c55e]/30 to-[#f97316]/30 flex items-center justify-center shrink-0 cursor-grab active:cursor-grabbing select-none"
+                >
+                  <Music4 className={playing ? "w-5 h-5 text-[#22c55e] animate-pulse" : "w-5 h-5 text-[#22c55e]"} />
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12px] font-bold text-white truncate">
+                    {audio.title || "Áudio de acompanhamento"}
+                  </div>
+                  <div className="mt-1 flex items-center gap-2">
+                    <span className="text-[10px] tabular-nums text-zinc-400 w-8 text-right shrink-0">
+                      {fmtTime(cur)}
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={dur || 0}
+                      step={0.1}
+                      value={Math.min(cur, dur || 0)}
+                      onChange={(e) => seek(Number(e.target.value))}
+                      aria-label="Progresso do áudio"
+                      className="flex-1 min-w-0 h-1.5 accent-[#22c55e] cursor-pointer"
+                    />
+                    <span className="text-[10px] tabular-nums text-zinc-400 w-8 shrink-0">
+                      {fmtTime(dur)}
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  onClick={togglePlay}
+                  aria-label={playing ? "Pausar" : "Tocar"}
+                  className="w-11 h-11 inline-flex items-center justify-center rounded-xl bg-gradient-to-r from-[#22c55e] to-[#16a34a] text-white shadow-lg shadow-green-500/10 active:scale-95 transition shrink-0"
+                >
+                  {playing ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
+                </button>
+
+                <button
+                  onClick={stopAudio}
+                  aria-label="Fechar player"
+                  className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
 
-              <div className="min-w-0 flex-1">
-                <div className="text-[12px] font-bold text-white truncate">
-                  {audio.title || "Áudio de acompanhamento"}
-                </div>
-                <div className="mt-1 flex items-center gap-2">
-                  <span className="text-[10px] tabular-nums text-zinc-400 w-8 text-right shrink-0">
-                    {fmtTime(cur)}
-                  </span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={dur || 0}
-                    step={0.1}
-                    value={Math.min(cur, dur || 0)}
-                    onChange={(e) => seek(Number(e.target.value))}
-                    aria-label="Progresso do áudio"
-                    className="flex-1 min-w-0 h-1.5 accent-[#22c55e] cursor-pointer"
-                  />
-                  <span className="text-[10px] tabular-nums text-zinc-400 w-8 shrink-0">
-                    {fmtTime(dur)}
-                  </span>
-                </div>
+              {/* Volume: barra visível também no celular (antes só existia o botão de mudo) */}
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={toggleMute}
+                  aria-label={muted || volume === 0 ? "Ativar som" : "Silenciar"}
+                  className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                >
+                  {muted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={muted ? 0 : volume}
+                  onChange={(e) => changeVolume(Number(e.target.value))}
+                  aria-label="Volume do áudio"
+                  className="flex-1 min-w-0 h-1.5 accent-[#22c55e] cursor-pointer"
+                />
+                <span className="text-[10px] tabular-nums text-zinc-400 w-8 text-right shrink-0">
+                  {Math.round((muted ? 0 : volume) * 100)}%
+                </span>
               </div>
-
-              <button
-                onClick={toggleMute}
-                aria-label={muted ? "Ativar som" : "Silenciar"}
-                className="hidden sm:inline-flex w-9 h-9 items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition shrink-0"
-              >
-                {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-              </button>
-
-              <button
-                onClick={togglePlay}
-                aria-label={playing ? "Pausar" : "Tocar"}
-                className="w-11 h-11 inline-flex items-center justify-center rounded-xl bg-gradient-to-r from-[#22c55e] to-[#16a34a] text-white shadow-lg shadow-green-500/10 active:scale-95 transition shrink-0"
-              >
-                {playing ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
-              </button>
-
-              <button
-                onClick={stopAudio}
-                aria-label="Fechar player"
-                className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
             </div>
           )}
         </div>
