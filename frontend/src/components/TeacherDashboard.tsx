@@ -2839,7 +2839,7 @@ export default function TeacherDashboard() {
   };
 
   return (
-    <div className="flex h-screen bg-[#0A0A0A] text-white overflow-hidden font-sans">
+    <div className="flex h-dvh pt-[env(safe-area-inset-top)] bg-[#0A0A0A] text-white overflow-hidden font-sans">
       {/* Overlay para menu mobile */}
       {isMobileMenuOpen && (
         <div 
@@ -3190,7 +3190,8 @@ export default function TeacherDashboard() {
             </div>
 
             {/* Cards de Métricas */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* Mobile: 2 por linha (antes ficava 1 card ocupando a tela inteira) */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
               <div className="bg-zinc-900/40 rounded-2xl border border-white/5 p-5">
                 <div className="flex items-center justify-between mb-4">
                   <div className="w-10 h-10 rounded-xl bg-[#22c55e]/10 flex items-center justify-center">
@@ -5212,7 +5213,7 @@ export default function TeacherDashboard() {
                   value={fullName}
                   onChange={e => setFullName(e.target.value)}
                   required
-                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors"
                 />
               </div>
               
@@ -5223,7 +5224,7 @@ export default function TeacherDashboard() {
                   value={username}
                   onChange={e => setUsername(e.target.value)}
                   required
-                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors"
                 />
               </div>
 
@@ -5236,7 +5237,7 @@ export default function TeacherDashboard() {
                     value={password}
                     onChange={e => setPassword(e.target.value)}
                     required
-                    className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                    className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors"
                   />
                   <button
                     type="button"
@@ -5254,7 +5255,7 @@ export default function TeacherDashboard() {
                   placeholder="Ex: (11) 99999-9999" 
                   value={phone}
                   onChange={e => setPhone(e.target.value)}
-                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors"
                 />
               </div>
 
@@ -5319,7 +5320,7 @@ export default function TeacherDashboard() {
                   value={editStudentName}
                   onChange={e => setEditStudentName(e.target.value)}
                   required
-                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors"
                 />
               </div>
 
@@ -5329,7 +5330,7 @@ export default function TeacherDashboard() {
                   placeholder="Ex: (11) 99999-9999" 
                   value={editStudentPhone}
                   onChange={e => setEditStudentPhone(e.target.value)}
-                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors"
                 />
               </div>
 
@@ -5376,7 +5377,7 @@ export default function TeacherDashboard() {
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
-                    className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                    className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors"
                   />
                 </div>
 
@@ -5400,7 +5401,7 @@ export default function TeacherDashboard() {
                       autoCapitalize="none"
                       autoCorrect="off"
                       spellCheck={false}
-                      className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                      className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors"
                     />
                   )}
                   <p className="text-[0.625rem] text-zinc-600 ml-4">A senha atual não pode ser exibida (é criptografada). Você só pode definir uma nova.</p>
@@ -5424,7 +5425,7 @@ export default function TeacherDashboard() {
                   value={editStudentNotes}
                   onChange={e => setEditStudentNotes(e.target.value)}
                   rows={3}
-                  className="w-full bg-zinc-800/50 border border-white/5 px-6 py-4 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors resize-none"
+                  className="w-full bg-zinc-800/50 border border-white/5 px-6 py-4 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors resize-none"
                 />
               </div>
 
@@ -5462,7 +5463,7 @@ export default function TeacherDashboard() {
                   value={courseName}
                   onChange={e => setCourseName(e.target.value)}
                   required
-                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors"
                 />
               </div>
 
@@ -5500,7 +5501,7 @@ export default function TeacherDashboard() {
                   value={courseName}
                   onChange={e => setCourseName(e.target.value)}
                   required
-                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors"
                 />
               </div>
 
@@ -5569,7 +5570,7 @@ export default function TeacherDashboard() {
                   value={selectedCourseForModule || ""}
                   onChange={e => setSelectedCourseForModule(e.target.value)}
                   required
-                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors appearance-none"
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors appearance-none"
                 >
                   <option value="">Selecione um curso</option>
                   {courses.map((course) => (
@@ -5584,7 +5585,7 @@ export default function TeacherDashboard() {
                   value={moduleTitle}
                   onChange={e => setModuleTitle(e.target.value)}
                   required
-                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors"
                 />
               </div>
               
@@ -5595,7 +5596,7 @@ export default function TeacherDashboard() {
                   value={moduleDescription}
                   onChange={e => setModuleDescription(e.target.value)}
                   rows={3}
-                  className="w-full bg-zinc-800/50 border border-white/5 px-6 py-4 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors resize-none"
+                  className="w-full bg-zinc-800/50 border border-white/5 px-6 py-4 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors resize-none"
                 />
               </div>
 
@@ -5632,7 +5633,7 @@ export default function TeacherDashboard() {
                   value={courseLessonModuleId}
                   onChange={e => setCourseLessonModuleId(e.target.value)}
                   required
-                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors appearance-none"
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors appearance-none"
                 >
                   <option value="">Selecione um módulo</option>
                   {courseModules.map((m) => (
@@ -5647,7 +5648,7 @@ export default function TeacherDashboard() {
                   value={courseLessonTitle}
                   onChange={e => setCourseLessonTitle(e.target.value)}
                   required
-                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors"
                 />
               </div>
               <div className="space-y-1">
@@ -5657,7 +5658,7 @@ export default function TeacherDashboard() {
                   value={courseLessonDescription}
                   onChange={e => setCourseLessonDescription(e.target.value)}
                   rows={3}
-                  className="w-full bg-zinc-800/50 border border-white/5 px-6 py-4 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors resize-none"
+                  className="w-full bg-zinc-800/50 border border-white/5 px-6 py-4 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors resize-none"
                 />
               </div>
 
@@ -5725,7 +5726,7 @@ export default function TeacherDashboard() {
                   value={videoTitle}
                   onChange={e => setVideoTitle(e.target.value)}
                   required
-                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors"
                 />
               </div>
 
@@ -5736,7 +5737,7 @@ export default function TeacherDashboard() {
                   value={videoDescription}
                   onChange={e => setVideoDescription(e.target.value)}
                   rows={3}
-                  className="w-full bg-zinc-800/50 border border-white/5 px-6 py-4 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors resize-none"
+                  className="w-full bg-zinc-800/50 border border-white/5 px-6 py-4 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors resize-none"
                 />
               </div>
 
@@ -5745,7 +5746,7 @@ export default function TeacherDashboard() {
                 <select
                   value={selectedCourseForUpload || selectedCourse?.id || ''}
                   onChange={e => setSelectedCourseForUpload(e.target.value || null)}
-                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors appearance-none"
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors appearance-none"
                 >
                   <option value="">— Nenhum / Geral —</option>
                   {courses.map((c) => (
@@ -5759,7 +5760,7 @@ export default function TeacherDashboard() {
                 <select
                   value={selectedStudentForUpload || selectedStudent?.id || ''}
                   onChange={e => setSelectedStudentForUpload(e.target.value || null)}
-                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors appearance-none"
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors appearance-none"
                 >
                   <option value="">— Nenhum / para todos —</option>
                   {students.map((s) => (
@@ -5853,7 +5854,7 @@ export default function TeacherDashboard() {
                     accept="video/*"
                     onChange={e => setSelectedVideoFile(e.target.files ? e.target.files[0] : null)}
                     required
-                    className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-[#22c55e] file:text-black hover:file:bg-[#16a34a]"
+                    className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-[#22c55e] file:text-black hover:file:bg-[#16a34a]"
                   />
                 </div>
               </div>
@@ -5913,7 +5914,7 @@ export default function TeacherDashboard() {
                   value={editLessonTitle}
                   onChange={e => setEditLessonTitle(e.target.value)}
                   required
-                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors"
+                  className="w-full h-14 bg-zinc-800/50 border border-white/5 px-6 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors"
                 />
               </div>
               
@@ -5924,7 +5925,7 @@ export default function TeacherDashboard() {
                   value={editLessonDescription}
                   onChange={e => setEditLessonDescription(e.target.value)}
                   rows={3}
-                  className="w-full bg-zinc-800/50 border border-white/5 px-6 py-4 rounded-2xl text-sm focus:outline-none focus:border-[#22c55e]/30 transition-colors resize-none"
+                  className="w-full bg-zinc-800/50 border border-white/5 px-6 py-4 rounded-2xl text-base focus:outline-none focus:border-[#22c55e]/30 transition-colors resize-none"
                 />
               </div>
 

@@ -63,9 +63,7 @@ function _isTokenExpired(token: string, skewSeconds = 30): boolean {
   } catch {
     return false;
   }
-}
-
-/**
+}/**
  * Detecta o erro especifico de refresh token invalido/morto.
  * Importante: NAO casa com erro de rede (ex.: "Failed to fetch"), para nunca
  * deslogar o usuario por causa de uma oscilacao de internet.

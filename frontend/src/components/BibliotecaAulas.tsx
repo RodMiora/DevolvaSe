@@ -456,6 +456,10 @@ type SortableModuleCardProps = {
   onMoveLessonToPosition: (lid: string, pos1Based: number) => void;
   onMoveLessonToModule: (lid: string, targetModId: string) => void;
   allModules: ModuleRow[];
+  /** Editor do módulo renderizado "no lugar" (mobile) */
+  inlineEditor?: React.ReactNode;
+  /** Renderiza o editor de uma aula "no lugar" (mobile) */
+  renderLessonEditor?: (lessonId: string) => React.ReactNode;
 };
 
 function SortableModuleCard(props: SortableModuleCardProps) {
@@ -467,6 +471,7 @@ function SortableModuleCard(props: SortableModuleCardProps) {
     instrumentId, loadTree, menuOpenItemId, setMenuOpenItemId,
     onMoveModuleToPosition, onMoveLessonUp, onMoveLessonDown,
     onMoveLessonToPosition, onMoveLessonToModule, allModules,
+    inlineEditor, renderLessonEditor,
   } = props;
   void selectedType;
   void selectedLessonId;
@@ -496,6 +501,7 @@ function SortableModuleCard(props: SortableModuleCardProps) {
       <div
         {...sortable.listeners}
         onClick={onSelectModule}
+        id={isModuleSelected ? "bib-selected-anchor" : undefined}
         className="w-full text-left flex items-center gap-2 px-3 py-2.5 hover:bg-white/5 rounded-t-xl transition cursor-pointer"
       >
         <button
@@ -571,6 +577,9 @@ function SortableModuleCard(props: SortableModuleCardProps) {
         </div>
       </div>
 
+      {/* Mobile: o editor do módulo abre aqui, logo abaixo do módulo (acordeão) */}
+      {inlineEditor}
+
       {isOpen && lessons.length > 0 && (
         <SortableContext
           items={lessons.map((l) => `lesson:${l.id}`)}
@@ -595,6 +604,7 @@ function SortableModuleCard(props: SortableModuleCardProps) {
                 onMoveToPosition={onMoveLessonToPosition}
                 onMoveToModule={onMoveLessonToModule}
                 onDeleteLesson={onDeleteLesson}
+                inlineEditor={renderLessonEditor?.(l.id)}
               />
             ))}
           </ul>
@@ -625,6 +635,8 @@ type SortableLessonCardProps = {
   onMoveToPosition: (lid: string, pos1Based: number) => void;
   onMoveToModule: (lid: string, targetModId: string) => void;
   onDeleteLesson: (lid: string) => void;
+  /** Editor da aula renderizado "no lugar" (mobile) */
+  inlineEditor?: React.ReactNode;
 };
 
 function SortableLessonCard(props: SortableLessonCardProps) {
@@ -633,7 +645,7 @@ function SortableLessonCard(props: SortableLessonCardProps) {
     selectedType, selectedLessonId, selectedModuleId,
     menuOpenItemId, setMenuOpenItemId,
     onMoveUp, onMoveDown, onMoveToPosition, onMoveToModule,
-    onDeleteLesson,
+    onDeleteLesson, inlineEditor,
   } = props;
   const lessonDragId = `lesson:${lesson.id}`;
   const sortable = useSortable({ id: lessonDragId });
@@ -663,6 +675,7 @@ function SortableLessonCard(props: SortableLessonCardProps) {
           });
           window.dispatchEvent(ev);
         }}
+        id={isSel ? "bib-selected-anchor" : undefined}
         className={cn(
           "w-full text-left group rounded-lg pl-9 pr-2 py-2 transition flex items-center gap-2 relative",
           isSel
@@ -743,8 +756,30 @@ function SortableLessonCard(props: SortableLessonCardProps) {
           <Trash2 className="w-3.5 h-3.5" />
         </button>
       </div>
+
+      {/* Mobile: o editor da aula abre aqui, logo abaixo da aula (acordeão) */}
+      {inlineEditor}
     </li>
   );
+}
+
+/** Detecta telas de celular (< 1024px).
+ *  No mobile o conteúdo do módulo/aula abre "embaixo" do próprio item (acordeão),
+ *  assim o usuário não perde a referência ao rolar. */
+function useIsMobile(query = "(max-width: 1023px)") {
+  const [isMobile, setIsMobile] = useState(false);
+  useEffect(() => {
+    const mql = window.matchMedia(query);
+    const onChange = () => setIsMobile(mql.matches);
+    onChange();
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", onChange);
+      return () => mql.removeEventListener("change", onChange);
+    }
+    mql.addListener(onChange);
+    return () => mql.removeListener(onChange);
+  }, [query]);
+  return isMobile;
 }
 
 export default function BibliotecaAulas() {
@@ -759,6 +794,10 @@ export default function BibliotecaAulas() {
   const [selectedType, setSelectedType] = useState<"module" | "lesson" | null>(null);
   const [selectedModuleId, setSelectedModuleId] = useState<string | null>(null);
   const [selectedLessonId, setSelectedLessonId] = useState<string | null>(null);
+  // Mobile (< 1024px): o conteúdo abre embaixo do próprio item (acordeão)
+  const isMobile = useIsMobile();
+  // Botão flutuante "Voltar": aparece quando o conteúdo aberto sai da tela
+  const [showBackFab, setShowBackFab] = useState(false);
 
   // ====== DnD states ======
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
@@ -906,22 +945,14 @@ export default function BibliotecaAulas() {
 
   const activeInstrument = instruments.find((i) => i.id === selectedInstId) || null;
 
-  // Títulos para o breadcrumb do mobile ("Módulo › Aula") — o usuário nunca perde a referência.
-  const selectedModuleRow = modules.find((m) => m.id === selectedModuleId) || null;
-  const selectedLessonRow = selectedModuleRow
-    ? (selectedModuleRow.lessons || []).find((l) => l.id === selectedLessonId) || null
-    : null;
-
   // Botão voltar no mobile: limpa seleção para voltar a ver a árvore
   useEffect(() => {
     (window as any).__bibClearSelection = () => {
+      // "Minimizar": fecha o conteúdo aberto no próprio lugar em que ele está.
+      // (Antes rolava até a trilha, o que jogava o usuário pro fim da página.)
       setSelectedType(null);
       setSelectedModuleId(null);
       setSelectedLessonId(null);
-      // Rola de volta até a trilha: sem isso o usuário fica "perdido" no detalhe no celular.
-      setTimeout(() => {
-        menuRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-      }, 60);
     };
     return () => {
       delete (window as any).__bibClearSelection;
@@ -939,18 +970,35 @@ export default function BibliotecaAulas() {
     return () => window.removeEventListener("__bibSelectLesson", h as any);
   }, []);
 
-  // Scroll automático para o editor no mobile (abaixo da árvore em telas estreitas)
+  // No mobile o conteúdo abre "no lugar" (embaixo do item clicado). Só alinhamos
+  // o item selecionado no topo da tela para o conteúdo ficar visível logo abaixo.
   const editorColRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    if (selectedType && editorColRef.current) {
-      const isMobile = window.matchMedia("(max-width: 1023px)").matches;
-      if (isMobile) {
-        setTimeout(() => {
-          editorColRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-        }, 50);
-      }
+    if (!isMobile || !selectedType) return;
+    const t = setTimeout(() => {
+      document.getElementById("bib-selected-anchor")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 70);
+    return () => clearTimeout(t);
+  }, [isMobile, selectedType, selectedModuleId, selectedLessonId]);
+
+  // Mostra o botão flutuante "Voltar" quando o item selecionado sai da parte de cima da tela.
+  useEffect(() => {
+    if (!isMobile || !selectedType) {
+      setShowBackFab(false);
+      return;
     }
-  }, [selectedType, selectedModuleId, selectedLessonId]);
+    const el = document.getElementById("bib-selected-anchor");
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setShowBackFab(false);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => setShowBackFab(!entries[0]?.isIntersecting),
+      { rootMargin: "-72px 0px 0px 0px", threshold: 0 }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [isMobile, selectedType, selectedModuleId, selectedLessonId]);
 
   const handleDeleteModule = useCallback(
     async (moduleId: string) => {
@@ -1491,6 +1539,34 @@ export default function BibliotecaAulas() {
                       onMoveLessonToPosition={menuMoveLessonToPosition}
                       onMoveLessonToModule={menuMoveLessonToModule}
                       allModules={modules}
+                      inlineEditor={
+                        isMobile && selectedType === "module" && selectedModuleId === mod.id ? (
+                          <div className="border-t border-white/5 bg-[#0a0a0a] px-3 py-3">
+                            <ModuleEditor
+                              key={"m" + mod.id}
+                              instrumentId={activeInstrument?.id || null}
+                              instrumentName={activeInstrument?.name || ""}
+                              moduleRow={mod}
+                              onSaved={() => activeInstrument?.id && loadInstrumentTree(activeInstrument.id)}
+                              onDelete={handleDeleteModule}
+                            />
+                          </div>
+                        ) : null
+                      }
+                      renderLessonEditor={(lessonId) =>
+                        isMobile && selectedType === "lesson" && selectedLessonId === lessonId ? (
+                          <div className="border-t border-white/5 bg-[#0a0a0a] px-3 py-3">
+                            <LessonEditor
+                              key={"l" + lessonId}
+                              instrumentId={activeInstrument?.id || null}
+                              instrumentName={activeInstrument?.name || ""}
+                              moduleId={mod.id}
+                              lessonRow={(mod.lessons || []).find((l) => l.id === lessonId) || null}
+                              onSaved={() => activeInstrument?.id && loadInstrumentTree(activeInstrument.id)}
+                            />
+                          </div>
+                        ) : null
+                      }
                     />
                   ))}
                 </SortableContext>
@@ -1518,36 +1594,16 @@ export default function BibliotecaAulas() {
             </DragOverlay>
           </DndContext>
 
-          {/* ====== COLUNA DIREITA: DETALHE (altura natural, scroll com a página) ====== */}
+          {/* ====== COLUNA DIREITA: DETALHE (só desktop) ======
+              No mobile o editor abre "no lugar" (acordeão) dentro da lista,
+              por isso esta coluna fica escondida em telas pequenas. */}
           <section
             ref={editorColRef as any}
             className={cn(
-              "bg-[#050505] w-full min-h-[40vh]",
-              // Mobile: empilhado normal
+              "hidden lg:block bg-[#050505] w-full min-h-[40vh]",
               "mt-0 lg:mt-0"
             )}
           >
-            {/* Barra fixa (mobile): "Voltar para trilha" + breadcrumb sempre visíveis.
-                Sem isso, ao ler uma aula longa e rolar, a referência se perde. */}
-            {selectedType && (
-              <div className="lg:hidden sticky top-0 z-20 flex items-center gap-2 px-3 py-2 border-b border-white/5 bg-[#0d0d0d]/95 backdrop-blur">
-                <button
-                  onClick={() => { (window as any).__bibClearSelection?.(); }}
-                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-zinc-800/90 text-xs font-bold text-zinc-200 hover:bg-zinc-700 hover:text-white active:scale-95 transition shrink-0"
-                >
-                  <ChevronLeft className="w-4 h-4" /> Trilha
-                </button>
-                <div className="min-w-0 flex-1 text-[12px] font-semibold text-zinc-400 truncate">
-                  {selectedModuleRow?.title || "Módulo"}
-                  {selectedType === "lesson" && (
-                    <>
-                      <span className="text-zinc-600 mx-1">›</span>
-                      <span className="text-white">{selectedLessonRow?.title || "Aula"}</span>
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
             <div className="px-3 py-3 md:px-6 md:py-5 lg:pb-24 pb-32 w-full max-w-5xl mx-auto">
               {selectedType === "module" && selectedModuleId && (
                 <ModuleEditor
@@ -1580,6 +1636,21 @@ export default function BibliotecaAulas() {
           </section>
         </div>
       )}
+
+      {/* Botão flutuante "Voltar" (mobile): aparece quando o conteúdo aberto sai da
+          tela. Ao tocar, apenas minimiza o conteúdo no próprio lugar (acordeão). */}
+      {isMobile && selectedType && showBackFab && typeof document !== "undefined" &&
+        createPortal(
+          <button
+            type="button"
+            onClick={() => { (window as any).__bibClearSelection?.(); }}
+            style={{ bottom: "calc(env(safe-area-inset-bottom) + 16px)" }}
+            className="fixed left-1/2 -translate-x-1/2 z-[80] inline-flex items-center gap-1.5 px-5 py-3 rounded-full bg-[#f97316] text-white text-sm font-bold shadow-2xl shadow-black/60 active:scale-95 transition"
+          >
+            <ChevronLeft className="w-4 h-4" /> Voltar
+          </button>,
+          document.body
+        )}
     </div>
   );
 }
