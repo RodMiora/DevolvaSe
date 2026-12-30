@@ -310,6 +310,17 @@ export function MediaPlayerProvider({ children }: { children: React.ReactNode })
       playVideo,
       closeVideo,
       openPdf: (d) => {
+        // No celular, o <iframe> corta o PDF: o motor do iPhone/iPad renderiza a
+        // página num tamanho fixo e ignora o "encaixar na largura" (#view=FitH).
+        // Por isso, em telas pequenas abrimos no leitor nativo do sistema (nova aba),
+        // que mostra a página inteira. No desktop o overlay em tela cheia funciona bem.
+        const isSmallScreen =
+          typeof window !== "undefined" &&
+          window.matchMedia("(max-width: 1023px)").matches;
+        if (isSmallScreen) {
+          window.open(d.url, "_blank", "noopener,noreferrer");
+          return;
+        }
         setPdfZoom(1);
         setPdf(d);
       },
